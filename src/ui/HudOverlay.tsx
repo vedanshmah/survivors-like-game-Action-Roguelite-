@@ -143,15 +143,15 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
           <div
             style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              justifyContent: 'space-between',
+              display: 'grid',
+              gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
+              alignItems: 'start',
               padding: '12px 18px',
               gap: '12px',
             }}
           >
             {/* Left: Level Badge + XP Readout + Perf Pill */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', justifySelf: 'start' }}>
               <div
                 className="glass-panel"
                 style={{
@@ -247,13 +247,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
             </div>
 
-            {/* Center: Timer + Kills + Shards */}
+            {/* Center: Timer + Kills + Shards (Always dead-center) */}
             <div
               style={{
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
                 gap: '8px',
+                justifySelf: 'center',
               }}
             >
               <div
@@ -503,7 +504,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </div>
 
             {/* Right: Sound & Pause */}
-            <div style={{ display: 'flex', gap: '8px', pointerEvents: 'auto' }}>
+            <div style={{ display: 'flex', gap: '8px', pointerEvents: 'auto', justifySelf: 'end' }}>
               <button
                 onClick={onToggleMute}
                 className="btn-secondary"

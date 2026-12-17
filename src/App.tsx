@@ -18,6 +18,7 @@ import { ChestRevealModal } from './ui/ChestRevealModal';
 import { ShrineShopModal } from './ui/ShrineShopModal';
 import { RunSummaryModal } from './ui/RunSummaryModal';
 import { TitleSanctuary } from './ui/TitleSanctuary';
+import { ControlsIntroModal } from './ui/ControlsIntroModal';
 
 export const App: React.FC = () => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -215,6 +216,11 @@ export const App: React.FC = () => {
           onToggleMute={handleToggleMute}
           onPause={() => engineRef.current?.setPaused(true)}
         />
+      )}
+
+      {/* 10s Skippable Arena Controls Intro */}
+      {hud?.phase === 'controls' && (
+        <ControlsIntroModal onSkip={() => engineRef.current?.beginCombat()} />
       )}
 
       {/* Level-Up Selection */}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Award,
+  Check,
   Ghost,
   Lock,
   Map as MapIcon,
@@ -15,10 +16,17 @@ import {
   Zap,
 } from 'lucide-react';
 import { BIOMES, BIOME_LIST } from '../game/data/biomes';
-import { HERO_LIST, META_UPGRADES, PASSIVES, WEAPONS } from '../game/data/catalog';
+import { HEROES, HERO_LIST, META_UPGRADES, PASSIVES, WEAPONS } from '../game/data/catalog';
 import { calculateSpentUpgradeShards, getMetaUpgradeCost } from '../game/data/metaStorage';
 import { BiomeId, HeroId, MetaState } from '../game/types';
 import { formatTime } from './HudOverlay';
+
+const HERO_OVERALL_HIGHLIGHTS: Record<HeroId, [string, string]> = {
+  vanguard: ['High HP · +18% Melee DMG & Armor', 'Dash: Shield Slam knockback + DR'],
+  arcanist: ['Caster · +20% DoT, +10% Haste & XP', 'Dash: Shock pulse arc'],
+  nightstalker: ['Swift Crit · +Pierce & Fast Dash', 'Dash: +25% Crit Chance burst'],
+  soulbinder: ['Summoner · Auto Spirit Wisps & Heal', 'Dash: Frost pulse + extra Wisp'],
+};
 
 interface TitleSanctuaryProps {
   meta: MetaState;
@@ -198,13 +206,53 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
 
         {/* Tab Content */}
         {tab === 'heroes' ? (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(228px, 1fr))',
-              gap: '12px',
-            }}
-          >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  letterSpacing: '0.1em',
+                  color: '#cbd5e1',
+                  textTransform: 'uppercase',
+                }}
+              >
+                Choose Your Agent
+              </span>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '4px 12px',
+                  borderRadius: '999px',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  background: `${HEROES[meta.selectedHero].accentColor}1c`,
+                  border: `1px solid ${HEROES[meta.selectedHero].accentColor}70`,
+                  color: '#f8fafc',
+                }}
+              >
+                <Check size={13} color={HEROES[meta.selectedHero].accentColor} />
+                Selected: <span style={{ color: HEROES[meta.selectedHero].accentColor }}>{HEROES[meta.selectedHero].name}</span>
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(228px, 1fr))',
+                gap: '12px',
+              }}
+            >
             {HERO_LIST.map((hero) => {
               const unlocked = meta.unlockedHeroes.includes(hero.id);
               const selected = meta.selectedHero === hero.id;
@@ -215,6 +263,7 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
               const unlockedHeroSkins = meta.unlockedSkins?.[hero.id] || ['default'];
               const activeSkin = hero.skins.find((s) => s.id === activeSkinId) || hero.skins[0];
               const accent = activeSkin.trim || hero.accentColor;
+              const highlights = HERO_OVERALL_HIGHLIGHTS[hero.id];
 
               const statBars = [
                 { label: 'HP', pct: Math.min(100, Math.round((hero.bonuses.maxHp / 155) * 100)) },
@@ -229,20 +278,37 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                   style={{
                     borderRadius: '14px',
                     padding: '14px',
-                    background: selected
-                      ? 'linear-gradient(160deg, rgba(30, 58, 138, 0.45), rgba(15, 23, 42, 0.94))'
-                      : 'rgba(15, 23, 42, 0.78)',
-                    border: `2px solid ${selected ? accent : 'rgba(148, 163, 184, 0.2)'}`,
-                    boxShadow: selected ? `0 0 24px ${accent}40` : undefined,
+                    background: !unlocked
+                      ? 'rgba(15, 23, 42, 0.45)'
+                      : selected
+                        ? 'linear-gradient(160deg, rgba(30, 58, 138, 0.48), rgba(15, 23, 42, 0.95))'
+                        : 'rgba(15, 23, 42, 0.78)',
+                    border: `2px solid ${
+                      !unlocked
+                        ? 'rgba(100, 116, 139, 0.22)'
+                        : selected
+                          ? accent
+                          : 'rgba(148, 163, 184, 0.22)'
+                    }`,
+                    boxShadow: selected && unlocked ? `0 0 24px ${accent}45` : undefined,
                     cursor: unlocked ? 'pointer' : 'default',
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
                     gap: '10px',
-                    opacity: unlocked ? 1 : 0.86,
+                    transition: 'border-color 0.15s ease, transform 0.15s ease',
                   }}
                 >
-                  <div>
+                  <div
+                    style={
+                      !unlocked
+                        ? {
+                            filter: 'grayscale(0.95)',
+                            opacity: 0.48,
+                          }
+                        : undefined
+                    }
+                  >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span
                         style={{
@@ -251,17 +317,36 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                           gap: '5px',
                           fontSize: '10.5px',
                           fontWeight: 800,
-                          color: accent,
+                          color: unlocked ? accent : '#94a3b8',
                           textTransform: 'uppercase',
                           letterSpacing: '0.08em',
                         }}
                       >
-                        {getHeroIcon(hero.id, accent)}
+                        {getHeroIcon(hero.id, unlocked ? accent : '#94a3b8')}
                         {hero.archetypeTag}
                       </span>
-                      {selected && (
+                      {!unlocked ? (
                         <span
                           style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            fontSize: '9.5px',
+                            fontWeight: 800,
+                            padding: '2px 7px',
+                            borderRadius: '999px',
+                            background: 'rgba(51, 65, 85, 0.65)',
+                            color: '#94a3b8',
+                          }}
+                        >
+                          <Lock size={10} /> LOCKED
+                        </span>
+                      ) : selected ? (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
                             fontSize: '9.5px',
                             fontWeight: 900,
                             padding: '2px 8px',
@@ -270,7 +355,20 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                             color: '#090d1e',
                           }}
                         >
-                          ACTIVE
+                          <Check size={10} strokeWidth={3} /> SELECTED
+                        </span>
+                      ) : (
+                        <span
+                          style={{
+                            fontSize: '9.5px',
+                            fontWeight: 700,
+                            padding: '2px 7px',
+                            borderRadius: '999px',
+                            background: 'rgba(148, 163, 184, 0.12)',
+                            color: '#94a3b8',
+                          }}
+                        >
+                          Click to Select
                         </span>
                       )}
                     </div>
@@ -282,37 +380,54 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                     {/* Starting Weapon + Evolution Hint */}
                     <div
                       style={{
-                        padding: '7px 9px',
+                        padding: '6px 9px',
                         borderRadius: '8px',
                         background: 'rgba(2, 6, 23, 0.68)',
                         border: '1px solid rgba(148, 163, 184, 0.14)',
                         fontSize: '11.5px',
-                        marginTop: '8px',
+                        marginTop: '7px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '6px',
                       }}
                     >
-                      <div style={{ color: startWeapon.color, fontWeight: 800 }}>
+                      <span style={{ color: startWeapon.color, fontWeight: 800 }}>
                         {startWeapon.name}
-                      </div>
-                      <div style={{ color: '#94a3b8', fontSize: '10.5px', marginTop: '1px' }}>
-                        Evolves w/ <span style={{ color: '#cbd5e1' }}>{evoPassive.name}</span>
-                      </div>
+                      </span>
+                      <span style={{ color: '#94a3b8', fontSize: '10px', whiteSpace: 'nowrap' }}>
+                        +{evoPassive.name}
+                      </span>
                     </div>
 
-                    {/* Passive & Dash Trait */}
-                    <div style={{ marginTop: '8px', fontSize: '11.5px', color: '#cbd5e1', lineHeight: 1.38 }}>
-                      <div>
-                        <strong style={{ color: accent }}>{hero.passiveName}:</strong> {hero.passiveDesc}
-                      </div>
-                      <div style={{ marginTop: '4px', color: '#94a3b8' }}>
-                        <strong style={{ color: '#e2e8f0' }}>Dash ({hero.dashConfig.cooldownSec}s):</strong>{' '}
-                        {hero.dashConfig.traitDesc}
-                      </div>
+                    {/* Concise Overall Highlights */}
+                    <div
+                      style={{
+                        marginTop: '8px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                        fontSize: '11px',
+                        color: '#cbd5e1',
+                        lineHeight: 1.32,
+                      }}
+                    >
+                      <div>• {highlights[0]}</div>
+                      <div style={{ color: '#94a3b8' }}>• {highlights[1]}</div>
                     </div>
                   </div>
 
                   <div>
                     {/* Stat Comparison Bars */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '10px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                        marginBottom: '10px',
+                        ...(unlocked ? {} : { filter: 'grayscale(0.95)', opacity: 0.45 }),
+                      }}
+                    >
                       {statBars.map((bar) => (
                         <div key={bar.label} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10px' }}>
                           <span className="font-mono-num" style={{ width: '32px', color: '#94a3b8', fontWeight: 700 }}>
@@ -392,6 +507,7 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                 </div>
               );
             })}
+            </div>
           </div>
         ) : (
           <div>

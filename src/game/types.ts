@@ -417,7 +417,7 @@ export interface MetaState {
 }
 
 export interface HudSnapshot {
-  phase: 'title' | 'playing' | 'levelup' | 'chest' | 'shrine' | 'paused' | 'gameover';
+  phase: 'title' | 'controls' | 'playing' | 'levelup' | 'chest' | 'shrine' | 'paused' | 'gameover';
   hp: number;
   maxHp: number;
   xp: number;

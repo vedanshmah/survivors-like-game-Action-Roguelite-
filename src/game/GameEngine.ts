@@ -518,7 +518,10 @@ export class GameEngine {
     const code = e.code;
     this.keys.add(code);
 
-    if (code === 'Space' && this.phase === 'playing') {
+    if ((code === 'Space' || code === 'Enter') && this.phase === 'controls') {
+      e.preventDefault();
+      this.beginCombat();
+    } else if (code === 'Space' && this.phase === 'playing') {
       e.preventDefault();
       this.dashQueued = true;
     } else if (code === 'Escape' || code === 'KeyP') {
@@ -704,8 +707,26 @@ export class GameEngine {
       this.enemyPool.spawn('imp', Math.cos(a) * 20, Math.sin(a) * 20, 1, 1, 1, false);
     }
 
+    this.heroMesh.position.set(0, 0, 0);
+    this.heroMesh.rotation.set(0, 0, 0);
+    this.camera.position.set(this.camX, CAM_OFFSET_Y, this.camZ);
+    this.camera.lookAt(0, 0.8, 0);
+
+    this.phase = 'controls';
+    this.keys.clear();
+    this.dashQueued = false;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    this.emitHud();
+  }
+
+  beginCombat(): void {
+    if (this.phase !== 'controls') return;
     this.phase = 'playing';
     this.keys.clear();
+    this.dashQueued = false;
+    this.lastFrameTime = performance.now();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
