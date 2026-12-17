@@ -1,0 +1,230 @@
+:root {
+  --bg-dark: #070913;
+  --panel-bg: rgba(12, 16, 30, 0.84);
+  --panel-border: rgba(148, 163, 184, 0.22);
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+  --rarity-common: #94a3b8;
+  --rarity-rare: #38bdf8;
+  --rarity-epic: #c084fc;
+  --rarity-legendary: #fbbf24;
+  --rarity-synergy: #34d399;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-dark);
+  color: var(--text-main);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.font-display {
+  font-family: 'Cinzel', Georgia, serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Floating Damage Numbers Layer */
+#damage-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 15;
+}
+
+.dmg-float {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 800;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9), 0 0 8px rgba(0, 0, 0, 0.7);
+  white-space: nowrap;
+  will-change: transform, opacity;
+  transform: translate3d(-9999px, -9999px, 0);
+}
+
+/* Glass Panels & Buttons */
+.glass-panel {
+  background: var(--panel-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--panel-border);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #0ea5e9 0%, #6366f1 100%);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 12px;
+  padding: 12px 24px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease;
+  box-shadow: 0 6px 24px rgba(56, 189, 248, 0.35);
+}
+
+.btn-primary:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.1);
+  box-shadow: 0 10px 30px rgba(99, 102, 241, 0.5);
+}
+
+.btn-primary:active {
+  transform: translateY(0);
+}
+
+.btn-secondary {
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 10px;
+  padding: 10px 18px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(226, 232, 240, 0.5);
+  transform: translateY(-1px);
+}
+
+.btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Centered Overlay Modal Backdrop (Level-Up, Chest Reveal, Wandering Shrine) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(4, 7, 18, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overflow-y: auto;
+}
+
+/* Rarity & Upgrade Cards */
+.rarity-card,
+.upgrade-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border-radius: 16px;
+  padding: 20px;
+  background: linear-gradient(165deg, rgba(20, 26, 46, 0.96) 0%, rgba(10, 14, 26, 0.98) 100%);
+  border: 2px solid var(--card-accent, #64748b);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6), 0 0 24px var(--card-glow, transparent);
+  cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease, border-color 0.16s ease;
+  text-align: left;
+  overflow: hidden;
+}
+
+.rarity-card:hover,
+.upgrade-card:hover {
+  transform: translateY(-6px) scale(1.02);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.75), 0 0 38px var(--card-glow, rgba(255, 255, 255, 0.15));
+}
+
+.rarity-Common {
+  --card-accent: #64748b;
+  --card-glow: rgba(148, 163, 184, 0.18);
+}
+.rarity-Rare {
+  --card-accent: #38bdf8;
+  --card-glow: rgba(56, 189, 248, 0.32);
+}
+.rarity-Epic {
+  --card-accent: #c084fc;
+  --card-glow: rgba(192, 132, 252, 0.38);
+}
+.rarity-Legendary {
+  --card-accent: #fbbf24;
+  --card-glow: rgba(251, 191, 36, 0.45);
+}
+.rarity-Synergy {
+  --card-accent: #34d399;
+  --card-glow: rgba(52, 211, 153, 0.52);
+}
+.rarity-Timed {
+  --card-accent: #2dd4bf;
+  --card-glow: rgba(45, 212, 191, 0.48);
+}
+
+@keyframes pulseGlow {
+  0%, 100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes flashScreen {
+  0% { opacity: 0.45; }
+  100% { opacity: 0; }
+}
+
+@keyframes xpSurgeGlow {
+  0%, 100% {
+    filter: brightness(1);
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.75);
+  }
+  50% {
+    filter: brightness(1.28);
+    box-shadow: 0 0 22px rgba(34, 211, 238, 1);
+  }
+}
+
+.xp-bar-hot {
+  animation: xpSurgeGlow 0.9s ease-in-out infinite;
+}
+
+.damage-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 14;
+  background: radial-gradient(circle at center, transparent 52%, rgba(239, 68, 68, 0.55) 100%);
+  animation: flashScreen 0.35s ease-out forwards;
+}
+
+/* Custom Scrollbars for modal lists */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.5);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+}
