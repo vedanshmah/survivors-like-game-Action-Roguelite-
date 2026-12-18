@@ -16,5 +16,13 @@
     }
   ],
   "preview_urls": true,
-  "previews": {}
+  "previews": {
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "swarmbreak-leaderboard",
+        "database_id": "c452d770-2f93-43bc-95b0-5a485cfe8b76"
+      }
+    ]
+  }
 }
