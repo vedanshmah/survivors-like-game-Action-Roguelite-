@@ -222,7 +222,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose }) =
                       >
                         #{row.rank}
                       </td>
-                      <td style={{ padding: isPortrait ? '7px 5px' : '8px', fontWeight: isSelf ? 800 : 600, color: isSelf ? '#e0f2fe' : '#f1f5f9', maxWidth: isPortrait ? '130px' : undefined, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <td style={{ padding: isPortrait ? '7px 5px' : '8px', fontWeight: isSelf ? 800 : 600, color: isSelf ? '#e0f2fe' : '#f1f5f9', maxWidth: isPortrait ? '148px' : undefined, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {row.nickname}
                         {isSelf && (
                           <span

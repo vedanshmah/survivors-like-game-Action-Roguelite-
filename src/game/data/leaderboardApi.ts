@@ -43,6 +43,7 @@ export interface ScoreSubmissionPayload {
 export interface ScoreSubmissionResult {
   offline: boolean;
   accepted: boolean;
+  nickname?: string;
   isNewHighScore: boolean;
   bestScore: number;
   rank: number | null;
@@ -77,17 +78,40 @@ export function getOrCreateClientPlayerId(): string {
   }
 }
 
+function isBareAnonymousName(raw: string): boolean {
+  const t = raw.trim().toLowerCase();
+  return t === '' || t === 'anonymous';
+}
+
 export function loadSavedNickname(): string {
   try {
     const raw = localStorage.getItem(NICKNAME_KEY);
-    return raw ? sanitizeNickname(raw) : 'Anonymous';
+    if (!raw || isBareAnonymousName(raw)) return '';
+    const clean = sanitizeNickname(raw);
+    return isBareAnonymousName(clean) ? '' : clean;
   } catch {
-    return 'Anonymous';
+    return '';
   }
 }
 
 export function saveNicknameLocally(nickname: string): string {
+  if (isBareAnonymousName(nickname)) {
+    try {
+      localStorage.removeItem(NICKNAME_KEY);
+    } catch {
+      // Ignore storage quota errors
+    }
+    return '';
+  }
   const clean = sanitizeNickname(nickname);
+  if (isBareAnonymousName(clean)) {
+    try {
+      localStorage.removeItem(NICKNAME_KEY);
+    } catch {
+      // Ignore
+    }
+    return '';
+  }
   try {
     localStorage.setItem(NICKNAME_KEY, clean);
   } catch {
@@ -141,6 +165,9 @@ export async function fetchGlobalLeaderboard(): Promise<LeaderboardFetchResult> 
     if (!data || !Array.isArray(data.entries)) {
       return { offline: true, entries: [], me: null };
     }
+    if (data.me?.nickname && !isBareAnonymousName(data.me.nickname)) {
+      saveNicknameLocally(data.me.nickname);
+    }
     return {
       offline: false,
       entries: data.entries,
@@ -154,7 +181,7 @@ export async function fetchGlobalLeaderboard(): Promise<LeaderboardFetchResult> 
 export async function syncPlayerNickname(nickname: string): Promise<string> {
   const clean = saveNicknameLocally(nickname);
   try {
-    await fetch('/api/nickname', {
+    const res = await fetch('/api/nickname', {
       method: 'POST',
       credentials: 'same-origin',
       headers: {
@@ -166,6 +193,10 @@ export async function syncPlayerNickname(nickname: string): Promise<string> {
         clientPlayerId: getOrCreateClientPlayerId(),
       }),
     });
+    const data = await parseJsonResponse<{ ok: boolean; nickname?: string }>(res);
+    if (data?.nickname && !isBareAnonymousName(data.nickname)) {
+      return saveNicknameLocally(data.nickname);
+    }
   } catch {
     // Ignore when running offline / plain npm run dev
   }
@@ -193,6 +224,7 @@ export async function submitRunScore(
     });
     const data = await parseJsonResponse<{
       accepted: boolean;
+      nickname?: string;
       isNewHighScore: boolean;
       bestScore: number;
       rank: number | null;
@@ -210,9 +242,14 @@ export async function submitRunScore(
         top10: [],
       };
     }
+    const resolvedNickname =
+      data.nickname && !isBareAnonymousName(data.nickname)
+        ? saveNicknameLocally(data.nickname)
+        : cleanNick;
     return {
       offline: false,
       accepted: true,
+      nickname: resolvedNickname,
       isNewHighScore: Boolean(data.isNewHighScore),
       bestScore: Number(data.bestScore || localBest.bestScore),
       rank: data.rank,

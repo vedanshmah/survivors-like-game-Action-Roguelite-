@@ -180,6 +180,71 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
   }
 }
 
+function isBareAnonymous(name: string): boolean {
+  return name.trim().toLowerCase() === 'anonymous';
+}
+
+function isNumberedAnonymous(name: string): boolean {
+  return /^Anonymous \d+$/i.test(name.trim());
+}
+
+async function ensureCounterTable(db: D1DatabaseLike): Promise<void> {
+  await db
+    .prepare(
+      'CREATE TABLE IF NOT EXISTS leaderboard_counters (key TEXT PRIMARY KEY, value INTEGER NOT NULL)'
+    )
+    .run();
+}
+
+async function mintUniqueAnonymousName(db: D1DatabaseLike): Promise<string> {
+  await ensureCounterTable(db);
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const seqRow = await db
+      .prepare(
+        `INSERT INTO leaderboard_counters (key, value) VALUES ('anonymous_seq', 1)
+         ON CONFLICT(key) DO UPDATE SET value = value + 1
+         RETURNING value`
+      )
+      .first<{ value: number }>();
+    const seq = Math.max(1, Number(seqRow?.value ?? 1));
+    const candidate = `Anonymous ${seq}`;
+    const clash = await db
+      .prepare('SELECT 1 AS hit FROM leaderboard WHERE LOWER(nickname) = LOWER(?) LIMIT 1')
+      .bind(candidate)
+      .first<{ hit: number }>();
+    if (!clash) return candidate;
+  }
+  return `Anonymous ${Date.now() % 100000}`;
+}
+
+async function resolveDeviceNickname(
+  db: D1DatabaseLike,
+  playerId: string,
+  requestedRaw: unknown
+): Promise<{ nickname: string; existingRow: LeaderboardRow | null }> {
+  const existingRow = await db
+    .prepare(
+      `SELECT player_id, nickname, best_score, best_level, best_survival_sec,
+              best_kills, best_bosses, character_id, runs_played, updated_at
+       FROM leaderboard
+       WHERE player_id = ?`
+    )
+    .bind(playerId)
+    .first<LeaderboardRow>();
+
+  const cleanReq = sanitizeNickname(requestedRaw);
+  if (!isBareAnonymous(cleanReq)) {
+    return { nickname: cleanReq, existingRow };
+  }
+
+  if (existingRow && isNumberedAnonymous(existingRow.nickname)) {
+    return { nickname: existingRow.nickname, existingRow };
+  }
+
+  const minted = await mintUniqueAnonymousName(db);
+  return { nickname: minted, existingRow };
+}
+
 function isNonNegFinite(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0;
 }
@@ -200,13 +265,24 @@ export default {
         queryPlayerRankAndTotal(env.DB, playerId),
       ]);
 
+      let meNickname = meInfo.row ? meInfo.row.nickname : '';
+      if (meInfo.row && isBareAnonymous(meInfo.row.nickname)) {
+        meNickname = await mintUniqueAnonymousName(env.DB);
+        await env.DB
+          .prepare('UPDATE leaderboard SET nickname = ? WHERE player_id = ?')
+          .bind(meNickname, playerId)
+          .run();
+        const selfEntry = entries.find((e) => e.isCurrentPlayer);
+        if (selfEntry) selfEntry.nickname = meNickname;
+      }
+
       return jsonResponse(
         {
           entries,
           me: meInfo.row
             ? {
                 rank: meInfo.rank,
-                nickname: meInfo.row.nickname,
+                nickname: meNickname,
                 bestScore: meInfo.row.best_score,
                 bestLevel: meInfo.row.best_level,
                 bestSurvivalSec: meInfo.row.best_survival_sec,
@@ -216,7 +292,7 @@ export default {
               }
             : {
                 rank: null,
-                nickname: 'Anonymous',
+                nickname: '',
                 bestScore: 0,
                 bestLevel: 1,
                 bestSurvivalSec: 0,
@@ -238,12 +314,14 @@ export default {
 
       const playerId = resolvePlayerId(request, body.clientPlayerId);
       const cookie = buildPlayerCookie(playerId, url);
-      const nickname = sanitizeNickname(body.nickname);
+      const { nickname, existingRow } = await resolveDeviceNickname(env.DB, playerId, body.nickname);
 
-      await env.DB
-        .prepare('UPDATE leaderboard SET nickname = ? WHERE player_id = ?')
-        .bind(nickname, playerId)
-        .run();
+      if (existingRow) {
+        await env.DB
+          .prepare('UPDATE leaderboard SET nickname = ? WHERE player_id = ?')
+          .bind(nickname, playerId)
+          .run();
+      }
 
       return jsonResponse({ ok: true, nickname }, 200, cookie);
     }
@@ -300,15 +378,14 @@ export default {
         return jsonResponse({ accepted: false, error: 'Implausible progression rate' }, 400, cookie);
       }
 
-      const nickname = sanitizeNickname(body.nickname);
+      const { nickname, existingRow: existing } = await resolveDeviceNickname(
+        env.DB,
+        playerId,
+        body.nickname
+      );
       const rawChar = typeof body.characterId === 'string' ? body.characterId : '';
       const characterId = ALLOWED_HERO_IDS.has(rawChar) ? rawChar : 'arcanist';
       const nowIso = new Date().toISOString();
-
-      const existing = await env.DB
-        .prepare('SELECT best_score FROM leaderboard WHERE player_id = ?')
-        .bind(playerId)
-        .first<{ best_score: number }>();
 
       const isNewHighScore = !existing || verifiedScore > Number(existing.best_score);
 
@@ -350,6 +427,7 @@ export default {
       return jsonResponse(
         {
           accepted: true,
+          nickname,
           isNewHighScore,
           bestScore: meInfo.row ? meInfo.row.best_score : verifiedScore,
           rank: meInfo.rank,

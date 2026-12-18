@@ -77,6 +77,7 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
 }) => {
   const [tab, setTab] = useState<'heroes' | 'armory'>('heroes');
   const [nickname, setNickname] = useState<string>(() => loadSavedNickname());
+  const hadSavedNameRef = React.useRef<boolean>(loadSavedNickname().length > 0);
   const [nickSavedPulse, setNickSavedPulse] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const totalInvestedShards = calculateSpentUpgradeShards(meta.upgrades);
@@ -84,7 +85,19 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
   const commitNickname = () => {
     const clean = saveNicknameLocally(nickname);
     setNickname(clean);
-    void syncPlayerNickname(clean);
+    if (clean.length > 0 || hadSavedNameRef.current) {
+      void syncPlayerNickname(clean).then((resolved) => {
+        if (resolved) {
+          hadSavedNameRef.current = true;
+          setNickname(resolved);
+        } else {
+          hadSavedNameRef.current = false;
+        }
+      });
+    }
+    if (clean.length > 0) {
+      hadSavedNameRef.current = true;
+    }
     setNickSavedPulse(true);
     window.setTimeout(() => setNickSavedPulse(false), 1200);
   };
@@ -290,8 +303,8 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                   }
                 }}
                 style={{
-                  width: isPortrait ? '118px' : '150px',
-                  minWidth: isPortrait ? '106px' : '144px',
+                  width: isPortrait ? '136px' : '158px',
+                  minWidth: isPortrait ? '126px' : '150px',
                   background: 'transparent',
                   border: 'none',
                   outline: 'none',
@@ -901,7 +914,9 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
             onClick={() => {
               const clean = saveNicknameLocally(nickname);
               setNickname(clean);
-              void syncPlayerNickname(clean);
+              if (clean.length > 0 || hadSavedNameRef.current) {
+                void syncPlayerNickname(clean);
+              }
               onStartRun();
             }}
             className="btn-primary"
@@ -919,7 +934,18 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
           </button>
         </div>
       </div>
-      {showLeaderboard && <LeaderboardModal onClose={() => setShowLeaderboard(false)} />}
+      {showLeaderboard && (
+        <LeaderboardModal
+          onClose={() => {
+            setShowLeaderboard(false);
+            const refreshed = loadSavedNickname();
+            if (refreshed) {
+              hadSavedNameRef.current = true;
+              setNickname(refreshed);
+            }
+          }}
+        />
+      )}
     </div>
   );
 };
