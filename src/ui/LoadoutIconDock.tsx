@@ -175,6 +175,7 @@ interface LoadoutIconDockProps {
   obsidianWardReady?: boolean;
   compact?: boolean;
   tooltipBelow?: boolean;
+  singleRow?: boolean;
 }
 
 export const LoadoutIconDock: React.FC<LoadoutIconDockProps> = ({
@@ -185,10 +186,11 @@ export const LoadoutIconDock: React.FC<LoadoutIconDockProps> = ({
   obsidianWardReady = false,
   compact = false,
   tooltipBelow = false,
+  singleRow = false,
 }) => {
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const row1Size = compact ? 28 : 36;
-  const row2Size = compact ? 25 : 32;
+  const row1Size = singleRow ? 24 : compact ? 28 : 36;
+  const row2Size = singleRow ? 24 : compact ? 25 : 32;
 
   useEffect(() => {
     if (!openKey) return;
@@ -199,6 +201,105 @@ export const LoadoutIconDock: React.FC<LoadoutIconDockProps> = ({
   const handleTapToggle = (key: string) => {
     setOpenKey((prev) => (prev === key ? null : key));
   };
+
+  const passiveAndRelicTiles = (
+    <>
+      {passives.map((p) => {
+        const def = PASSIVES[p.id];
+        return (
+          <LoadoutTile
+            key={p.id}
+            tileKey={p.id}
+            size={row2Size}
+            color={def.color}
+            icon={getPassiveIcon(p.id, def.color, singleRow ? 11 : compact ? 12 : 15)}
+            badge={`${p.level}`}
+            tooltipTitle={`${def.name} · Lv${p.level}`}
+            tooltipDesc={def.description}
+            isTouchActive={openKey === p.id}
+            tooltipBelow={tooltipBelow}
+            onTapToggle={handleTapToggle}
+          />
+        );
+      })}
+      {relics.map((rId) => {
+        const rDef = RELICS[rId];
+        const ready = rId === 'obsidian_ward' && obsidianWardReady;
+        return (
+          <LoadoutTile
+            key={rId}
+            tileKey={rId}
+            size={row2Size}
+            color={rDef.color}
+            glow={ready}
+            icon={<Gem size={singleRow ? 10 : compact ? 11 : 14} color={rDef.color} />}
+            badge={ready ? '✓' : '★'}
+            tooltipTitle={ready ? `${rDef.name} (READY)` : rDef.name}
+            tooltipDesc={rDef.description}
+            isTouchActive={openKey === rId}
+            tooltipBelow={tooltipBelow}
+            onTapToggle={handleTapToggle}
+          />
+        );
+      })}
+    </>
+  );
+
+  if (singleRow) {
+    return (
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'nowrap',
+          gap: '4px',
+          alignItems: 'center',
+          maxWidth: '100%',
+        }}
+      >
+        {weapons.map((w) => {
+          const def = WEAPONS[w.id];
+          const color = w.evolved ? '#34d399' : def.color;
+          const label = w.evolved ? def.evolvedName : def.name;
+          return (
+            <LoadoutTile
+              key={w.id}
+              tileKey={w.id}
+              size={row1Size}
+              color={color}
+              glow={w.evolved}
+              icon={getWeaponIcon(w.id, color, 11)}
+              badge={w.evolved ? <Star size={7} color="#fde047" fill="#fde047" /> : `${w.level}`}
+              tooltipTitle={`${label} · ${w.evolved ? 'MAX UPGRADE' : `Lv${w.level}`}`}
+              tooltipDesc={def.description}
+              isTouchActive={openKey === w.id}
+              tooltipBelow={tooltipBelow}
+              onTapToggle={handleTapToggle}
+            />
+          );
+        })}
+        {perks.map((pk) => {
+          const def = PERKS[pk.id];
+          if (!def) return null;
+          return (
+            <LoadoutTile
+              key={pk.id}
+              tileKey={pk.id}
+              size={row1Size}
+              color={def.color}
+              icon={getPerkIcon(pk.id, def.color, 11)}
+              badge={`${pk.rank}`}
+              tooltipTitle={`${def.name} · Lv${pk.rank}`}
+              tooltipDesc={def.description}
+              isTouchActive={openKey === pk.id}
+              tooltipBelow={tooltipBelow}
+              onTapToggle={handleTapToggle}
+            />
+          );
+        })}
+        {passiveAndRelicTiles}
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: compact ? '5px' : '7px' }}>
@@ -249,44 +350,7 @@ export const LoadoutIconDock: React.FC<LoadoutIconDockProps> = ({
       {/* Row 2: Stat Boosts (Passives) & Bonus Items (Relics) */}
       {(passives.length > 0 || relics.length > 0) && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: compact ? '5px' : '6px', alignItems: 'center' }}>
-          {passives.map((p) => {
-            const def = PASSIVES[p.id];
-            return (
-              <LoadoutTile
-                key={p.id}
-                tileKey={p.id}
-                size={row2Size}
-                color={def.color}
-                icon={getPassiveIcon(p.id, def.color, compact ? 12 : 15)}
-                badge={`${p.level}`}
-                tooltipTitle={`${def.name} · Lv${p.level}`}
-                tooltipDesc={def.description}
-                isTouchActive={openKey === p.id}
-                tooltipBelow={tooltipBelow}
-                onTapToggle={handleTapToggle}
-              />
-            );
-          })}
-          {relics.map((rId) => {
-            const rDef = RELICS[rId];
-            const ready = rId === 'obsidian_ward' && obsidianWardReady;
-            return (
-              <LoadoutTile
-                key={rId}
-                tileKey={rId}
-                size={row2Size}
-                color={rDef.color}
-                glow={ready}
-                icon={<Gem size={compact ? 11 : 14} color={rDef.color} />}
-                badge={ready ? '✓' : '★'}
-                tooltipTitle={ready ? `${rDef.name} (READY)` : rDef.name}
-                tooltipDesc={rDef.description}
-                isTouchActive={openKey === rId}
-                tooltipBelow={tooltipBelow}
-                onTapToggle={handleTapToggle}
-              />
-            );
-          })}
+          {passiveAndRelicTiles}
         </div>
       )}
     </div>

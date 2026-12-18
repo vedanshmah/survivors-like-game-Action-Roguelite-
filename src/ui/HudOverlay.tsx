@@ -39,6 +39,12 @@ export function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function formatCompactHp(hp: number): string {
+  const safe = Math.max(0, hp);
+  if (safe >= 1000) return `${(safe / 1000).toFixed(1)}k`;
+  return `${Math.ceil(safe)}`;
+}
+
 export function computeLowHpTier(hp: number, maxHp: number): 0 | 1 | 2 | 3 | 4 | 5 {
   if (hp <= 0 || maxHp <= 0) return 0;
   const pct = (hp / maxHp) * 100;
@@ -534,27 +540,27 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
 
           {isPortrait ? (
-            /* PORTRAIT MOBILE HUD: Left Stack (LV/Timer/HP/Buffs/Icons) + Right Stack (Btns + 104px Minimap), Centered Boss Bars below */
+            /* PORTRAIT MOBILE HUD: Tight Left Stack + Right Minimap, Slim Boss / Mini-Boss Strip below */
             <div
               style={{
                 padding:
-                  'max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left))',
+                  'max(4px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left))',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '6px',
+                gap: '4px',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
-                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '5px' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '6px' }}>
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '3px' }}>
                   {/* Compact Timer + Level + Kills/Coins Strip */}
                   <div
                     className="glass-panel"
                     style={{
-                      padding: '4px 9px',
-                      borderRadius: '10px',
+                      padding: '3px 7px',
+                      borderRadius: '9px',
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: '7px',
+                      gap: '5px',
                       flexWrap: 'wrap',
                       width: 'fit-content',
                       maxWidth: '100%',
@@ -583,9 +589,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   </div>
 
                   {/* HP Bar + Boss Milestone + Orbs */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                     {renderHealthBar(true)}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
                       {!hud.boss && (
                         <span
                           className="glass-panel font-mono-num"
@@ -636,7 +642,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
                   {renderBuffBadges()}
 
-                  {/* Compact Loadout Icons (tap for tooltip downward) */}
+                  {/* Single-Row Ultra-Compact Loadout Icons (tap for tooltip downward) */}
                   <LoadoutIconDock
                     weapons={hud.weapons}
                     perks={hud.perks}
@@ -644,6 +650,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     relics={hud.relics}
                     obsidianWardReady={hud.obsidianWardReady}
                     compact
+                    singleRow
                     tooltipBelow
                   />
                 </div>
@@ -677,8 +684,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </div>
               </div>
 
-              {/* Centered Boss/Mini-Boss HP Bars & Banners stacked cleanly below top row */}
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+              {/* Centered Boss/Mini-Boss HP Bars & Banners stacked cleanly below top row (pointerEvents: none) */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', pointerEvents: 'none' }}>
                 {hud.activeShrine && (
                   <div
                     className="glass-panel font-mono-num"
@@ -742,177 +749,213 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   </div>
                 )}
 
-                {hud.miniBoss && (
+                {(hud.boss || hud.miniBoss) && (
                   <div
-                    key={`p-mb-${hud.bossPhaseFlashTick}`}
-                    className={[
-                      'glass-panel',
-                      hud.miniBoss.isBerserk ? 'boss-berserk-bar' : '',
-                      hud.bossPhaseFlashTick > 0 ? 'boss-bar-flash' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                    style={{
-                      width: 'min(380px, 92vw)',
-                      padding: '7px 12px',
-                      borderRadius: '11px',
-                      background: 'rgba(24, 10, 8, 0.92)',
-                      borderColor: hud.miniBoss.isBerserk ? '#ff2a3c' : '#f97316',
-                    }}
+                    style={
+                      hud.boss && hud.miniBoss
+                        ? {
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 1fr',
+                            gap: '6px',
+                            width: '100%',
+                            pointerEvents: 'none',
+                          }
+                        : {
+                            width: 'min(82%, 340px)',
+                            margin: '0 auto',
+                            pointerEvents: 'none',
+                          }
+                    }
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', fontWeight: 800, marginBottom: '4px', gap: '6px' }}>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#fed7aa' }}>
-                        <Flame size={12} color={hud.miniBoss.isBerserk ? '#ff2a3c' : '#f97316'} />
-                        <span>{hud.miniBoss.name}</span>
-                        <span
-                          className={hud.miniBoss.isBerserk ? 'berserk-badge-flash' : undefined}
-                          style={{
-                            fontSize: '9px',
-                            fontWeight: 900,
-                            padding: '1px 5px',
-                            borderRadius: '999px',
-                            background: hud.miniBoss.isBerserk ? '#ff1744' : hud.miniBoss.isEnraged ? 'rgba(249, 115, 22, 0.28)' : 'rgba(255,255,255,0.08)',
-                            color: hud.miniBoss.isBerserk ? '#fff1f2' : hud.miniBoss.isEnraged ? '#fdba74' : '#cbd5e1',
-                          }}
-                        >
-                          {hud.miniBoss.isBerserk ? 'ROGUE!' : hud.miniBoss.isEnraged ? 'ENRAGED' : 'MINI'}
-                        </span>
-                      </span>
-                      <span className="font-mono-num" style={{ color: '#f8fafc', fontSize: '10.5px' }}>
-                        {Math.ceil(hud.miniBoss.hp)} / {hud.miniBoss.maxHp}
-                      </span>
-                    </div>
-                    <div style={{ position: 'relative', width: '100%', height: '9px', borderRadius: '999px', background: 'rgba(10,12,22,0.95)', overflow: 'hidden' }}>
+                    {hud.boss && (
                       <div
+                        key={`p-boss-${hud.bossPhaseFlashTick}`}
+                        className={[
+                          'glass-panel',
+                          hud.boss.isBerserk ? 'boss-berserk-bar' : '',
+                          hud.bossPhaseFlashTick > 0 ? 'boss-bar-flash' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
                         style={{
-                          width: `${(hud.miniBoss.hp / Math.max(1, hud.miniBoss.maxHp)) * 100}%`,
-                          height: '100%',
-                          background: hud.miniBoss.isBerserk
-                            ? 'linear-gradient(90deg, #991b1b, #ff1744, #fde047)'
-                            : 'linear-gradient(90deg, #dc2626, #f97316, #fbbf24)',
+                          width: '100%',
+                          padding: '4px 8px',
+                          borderRadius: '8px',
+                          background: 'rgba(2, 6, 23, 0.76)',
+                          borderColor: hud.boss.isBerserk ? '#fde047' : hud.boss.isEnraged ? '#f97316' : 'rgba(255, 42, 60, 0.65)',
+                          pointerEvents: 'none',
                         }}
-                      />
-                      {hud.miniBoss.isBerserk && hud.miniBoss.activeRogueWindow && (() => {
-                        const hpR = hud.miniBoss.hp / Math.max(1, hud.miniBoss.maxHp);
-                        const endP = hud.miniBoss.activeRogueWindow.endPct;
-                        const w = Math.max(0, (hpR - endP) * 100);
-                        return w > 0 ? (
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10.5px', fontWeight: 800, marginBottom: '3px', gap: '4px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0, flex: 1 }}>
+                            <Skull size={11} color="#ff2a3c" style={{ flexShrink: 0 }} />
+                            <span
+                              className="font-display"
+                              style={{
+                                color: '#f8fafc',
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {hud.boss.name}
+                            </span>
+                            <span
+                              className={hud.boss.isBerserk ? 'berserk-badge-flash' : undefined}
+                              style={{
+                                fontSize: '8.5px',
+                                fontWeight: 900,
+                                padding: '0 4px',
+                                borderRadius: '999px',
+                                flexShrink: 0,
+                                background: hud.boss.isBerserk ? '#ff1744' : hud.boss.isEnraged ? 'rgba(249, 115, 22, 0.28)' : 'rgba(255,42,60,0.22)',
+                                color: hud.boss.isBerserk ? '#fff1f2' : hud.boss.isEnraged ? '#fdba74' : '#fda4af',
+                              }}
+                            >
+                              {hud.boss.isEntering ? 'IN' : hud.boss.isBerserk ? 'ROGUE!' : hud.boss.isEnraged ? 'P2' : 'P1'}
+                            </span>
+                          </div>
+                          <span className="font-mono-num" style={{ color: '#f8fafc', fontWeight: 800, fontSize: '10px', flexShrink: 0 }}>
+                            {formatCompactHp(hud.boss.hp)}
+                          </span>
+                        </div>
+                        <div style={{ position: 'relative', width: '100%', height: '5px', borderRadius: '999px', background: 'rgba(10,12,22,0.92)', overflow: 'hidden' }}>
                           <div
                             style={{
-                              position: 'absolute',
-                              left: `${endP * 100}%`,
-                              width: `${w}%`,
-                              top: 0,
-                              bottom: 0,
-                              background: 'rgba(253, 224, 71, 0.55)',
-                              borderLeft: '2px solid #fde047',
+                              width: `${(hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100}%`,
+                              height: '100%',
+                              background: hud.boss.isBerserk
+                                ? 'linear-gradient(90deg, #991b1b, #ff1744, #fde047)'
+                                : hud.boss.isEnraged
+                                  ? 'linear-gradient(90deg, #dc2626, #f97316, #fbbf24)'
+                                  : 'linear-gradient(90deg, #9f1239, #e11d48, #ff2a3c)',
                             }}
                           />
-                        ) : null;
-                      })()}
-                      {hud.miniBoss.phaseThresholds.map((thresh) => (
-                        <div
-                          key={thresh}
-                          style={{
-                            position: 'absolute',
-                            left: `${thresh * 100}%`,
-                            top: 0,
-                            bottom: 0,
-                            width: '2px',
-                            background: thresh <= 0.15 ? 'rgba(253, 224, 71, 0.98)' : 'rgba(255, 255, 255, 0.92)',
-                          }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {hud.boss && (
-                  <div
-                    key={`p-boss-${hud.bossPhaseFlashTick}`}
-                    className={[
-                      'glass-panel',
-                      hud.boss.isBerserk ? 'boss-berserk-bar' : '',
-                      hud.bossPhaseFlashTick > 0 ? 'boss-bar-flash' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                    style={{
-                      width: 'min(420px, 94vw)',
-                      padding: '8px 13px',
-                      borderRadius: '12px',
-                      background: 'rgba(18, 8, 16, 0.92)',
-                      borderColor: hud.boss.isBerserk ? '#fde047' : hud.boss.isEnraged ? '#f97316' : '#ff2a3c',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', fontWeight: 700, marginBottom: '4px', gap: '6px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <Skull size={14} color="#ff2a3c" />
-                        <span className="font-display" style={{ color: '#f8fafc', fontSize: '13px', fontWeight: 800 }}>
-                          {hud.boss.name}
-                        </span>
-                        <span
-                          className={hud.boss.isBerserk ? 'berserk-badge-flash' : undefined}
-                          style={{
-                            fontSize: '9.5px',
-                            fontWeight: 900,
-                            padding: '1px 6px',
-                            borderRadius: '999px',
-                            background: hud.boss.isBerserk ? '#ff1744' : hud.boss.isEnraged ? 'rgba(249, 115, 22, 0.28)' : 'rgba(255,42,60,0.22)',
-                            color: hud.boss.isBerserk ? '#fff1f2' : hud.boss.isEnraged ? '#fdba74' : '#fda4af',
-                          }}
-                        >
-                          {hud.boss.isEntering ? 'Incoming' : hud.boss.isBerserk ? 'ROGUE!' : hud.boss.isEnraged ? 'ENRAGED' : 'Phase 1'}
-                        </span>
+                          {hud.boss.isBerserk && hud.boss.activeRogueWindow && (() => {
+                            const hpR = hud.boss.hp / Math.max(1, hud.boss.maxHp);
+                            const endP = hud.boss.activeRogueWindow.endPct;
+                            const w = Math.max(0, (hpR - endP) * 100);
+                            return w > 0 ? (
+                              <div
+                                style={{
+                                  position: 'absolute',
+                                  left: `${endP * 100}%`,
+                                  width: `${w}%`,
+                                  top: 0,
+                                  bottom: 0,
+                                  background: 'rgba(253, 224, 71, 0.55)',
+                                  borderLeft: '2px solid #fde047',
+                                }}
+                              />
+                            ) : null;
+                          })()}
+                          {hud.boss.phaseThresholds.map((thresh) => (
+                            <div
+                              key={thresh}
+                              style={{
+                                position: 'absolute',
+                                left: `${thresh * 100}%`,
+                                top: 0,
+                                bottom: 0,
+                                width: '2px',
+                                background: 'rgba(255, 255, 255, 0.92)',
+                              }}
+                            />
+                          ))}
+                        </div>
                       </div>
-                      <span className="font-mono-num" style={{ color: '#f8fafc', fontWeight: 800, fontSize: '11px' }}>
-                        {Math.ceil(hud.boss.hp)} / {hud.boss.maxHp}
-                      </span>
-                    </div>
-                    <div style={{ position: 'relative', width: '100%', height: '12px', borderRadius: '999px', background: 'rgba(10,12,22,0.96)', overflow: 'hidden' }}>
+                    )}
+
+                    {hud.miniBoss && (
                       <div
+                        key={`p-mb-${hud.bossPhaseFlashTick}`}
+                        className={[
+                          'glass-panel',
+                          hud.miniBoss.isBerserk ? 'boss-berserk-bar' : '',
+                          hud.bossPhaseFlashTick > 0 ? 'boss-bar-flash' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
                         style={{
-                          width: `${(hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100}%`,
-                          height: '100%',
-                          background: hud.boss.isBerserk
-                            ? 'linear-gradient(90deg, #991b1b, #ff1744, #fde047)'
-                            : hud.boss.isEnraged
-                              ? 'linear-gradient(90deg, #dc2626, #f97316, #fbbf24)'
-                              : 'linear-gradient(90deg, #9f1239, #e11d48, #ff2a3c)',
+                          width: '100%',
+                          padding: '4px 8px',
+                          borderRadius: '8px',
+                          background: 'rgba(2, 6, 23, 0.76)',
+                          borderColor: hud.miniBoss.isBerserk ? '#ff2a3c' : 'rgba(249, 115, 22, 0.65)',
+                          pointerEvents: 'none',
                         }}
-                      />
-                      {hud.boss.isBerserk && hud.boss.activeRogueWindow && (() => {
-                        const hpR = hud.boss.hp / Math.max(1, hud.boss.maxHp);
-                        const endP = hud.boss.activeRogueWindow.endPct;
-                        const w = Math.max(0, (hpR - endP) * 100);
-                        return w > 0 ? (
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10.5px', fontWeight: 800, marginBottom: '3px', gap: '4px' }}>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#fed7aa', minWidth: 0, flex: 1 }}>
+                            <Flame size={11} color={hud.miniBoss.isBerserk ? '#ff2a3c' : '#f97316'} style={{ flexShrink: 0 }} />
+                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {hud.miniBoss.name}
+                            </span>
+                            <span
+                              className={hud.miniBoss.isBerserk ? 'berserk-badge-flash' : undefined}
+                              style={{
+                                fontSize: '8.5px',
+                                fontWeight: 900,
+                                padding: '0 4px',
+                                borderRadius: '999px',
+                                flexShrink: 0,
+                                background: hud.miniBoss.isBerserk ? '#ff1744' : hud.miniBoss.isEnraged ? 'rgba(249, 115, 22, 0.28)' : 'rgba(255,255,255,0.08)',
+                                color: hud.miniBoss.isBerserk ? '#fff1f2' : hud.miniBoss.isEnraged ? '#fdba74' : '#cbd5e1',
+                              }}
+                            >
+                              {hud.miniBoss.isBerserk ? 'ROGUE!' : hud.miniBoss.isEnraged ? 'P2' : 'MINI'}
+                            </span>
+                          </span>
+                          <span className="font-mono-num" style={{ color: '#f8fafc', fontSize: '10px', fontWeight: 800, flexShrink: 0 }}>
+                            {formatCompactHp(hud.miniBoss.hp)}
+                          </span>
+                        </div>
+                        <div style={{ position: 'relative', width: '100%', height: '5px', borderRadius: '999px', background: 'rgba(10,12,22,0.92)', overflow: 'hidden' }}>
                           <div
                             style={{
-                              position: 'absolute',
-                              left: `${endP * 100}%`,
-                              width: `${w}%`,
-                              top: 0,
-                              bottom: 0,
-                              background: 'rgba(253, 224, 71, 0.55)',
-                              borderLeft: '2px solid #fde047',
+                              width: `${(hud.miniBoss.hp / Math.max(1, hud.miniBoss.maxHp)) * 100}%`,
+                              height: '100%',
+                              background: hud.miniBoss.isBerserk
+                                ? 'linear-gradient(90deg, #991b1b, #ff1744, #fde047)'
+                                : 'linear-gradient(90deg, #dc2626, #f97316, #fbbf24)',
                             }}
                           />
-                        ) : null;
-                      })()}
-                      {hud.boss.phaseThresholds.map((thresh) => (
-                        <div
-                          key={thresh}
-                          style={{
-                            position: 'absolute',
-                            left: `${thresh * 100}%`,
-                            top: 0,
-                            bottom: 0,
-                            width: '2.5px',
-                            background: thresh <= 0.15 ? 'rgba(253, 224, 71, 0.98)' : 'rgba(255, 255, 255, 0.92)',
-                          }}
-                        />
-                      ))}
-                    </div>
+                          {hud.miniBoss.isBerserk && hud.miniBoss.activeRogueWindow && (() => {
+                            const hpR = hud.miniBoss.hp / Math.max(1, hud.miniBoss.maxHp);
+                            const endP = hud.miniBoss.activeRogueWindow.endPct;
+                            const w = Math.max(0, (hpR - endP) * 100);
+                            return w > 0 ? (
+                              <div
+                                style={{
+                                  position: 'absolute',
+                                  left: `${endP * 100}%`,
+                                  width: `${w}%`,
+                                  top: 0,
+                                  bottom: 0,
+                                  background: 'rgba(253, 224, 71, 0.55)',
+                                  borderLeft: '2px solid #fde047',
+                                }}
+                              />
+                            ) : null;
+                          })()}
+                          {hud.miniBoss.phaseThresholds.map((thresh) => (
+                            <div
+                              key={thresh}
+                              style={{
+                                position: 'absolute',
+                                left: `${thresh * 100}%`,
+                                top: 0,
+                                bottom: 0,
+                                width: '2px',
+                                background: 'rgba(255, 255, 255, 0.92)',
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
