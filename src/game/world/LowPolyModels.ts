@@ -226,6 +226,29 @@ export function buildBossGeometry(bossId: BossId): THREE.BufferGeometry {
   return merged;
 }
 
+/**
+ * Distinct spiky orange-red Champion/Mini-Boss geometry (~1.8x-2.0x normal mob silhouette).
+ */
+export function buildMiniBossGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [
+    // Heavy armored torso & legs base
+    part(new THREE.CylinderGeometry(0.66, 0.82, 1.35, 6), '#450a0a', 0, 0.72, 0),
+    // Broad horned chest & shoulders
+    part(new THREE.BoxGeometry(1.52, 0.72, 0.86), '#b91c1c', 0, 1.48, 0),
+    // Jagged orange-red shoulder spikes
+    part(new THREE.ConeGeometry(0.28, 0.9, 5), '#f97316', -0.88, 1.92, 0, 0, 0, 0.42),
+    part(new THREE.ConeGeometry(0.28, 0.9, 5), '#f97316', 0.88, 1.92, 0, 0, 0, -0.42),
+    // Armored helm & crest horn
+    part(new THREE.DodecahedronGeometry(0.42, 0), '#dc2626', 0, 2.08, 0.06),
+    part(new THREE.ConeGeometry(0.18, 0.75, 4), '#fbbf24', 0, 2.52, 0.06),
+    // Glowing fiery chest core
+    part(new THREE.OctahedronGeometry(0.32, 0), '#fb923c', 0, 1.46, 0.48),
+  ];
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  return merged;
+}
+
 export function getHeroSkinPalette(heroId: HeroId, skinId = 'default'): HeroSkinPalette {
   const hero = HEROES[heroId];
   return hero.skins.find((s) => s.id === skinId) || hero.skins[0];

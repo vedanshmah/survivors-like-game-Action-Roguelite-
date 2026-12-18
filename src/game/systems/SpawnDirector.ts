@@ -21,6 +21,8 @@ export interface SpawnDirectorConfig {
   budgetPerLevel: number;
   budgetLevelExponent: number;
   budgetPerMinute: number;
+  post45sBudgetBonus: number;
+  post120sBudgetBonus: number;
   maxBankedBudgetMultiplier: number;
   buildupDurationSec: number;
   surgeDurationSec: number;
@@ -28,6 +30,7 @@ export interface SpawnDirectorConfig {
   surgeBudgetMultiplier: number;
   breathingBudgetMultiplier: number;
   eliteUnlockLevel: number;
+  eliteUnlockTimeSec: number;
   eliteBaseCooldownSec: number;
   eliteMinCooldownSec: number;
   eliteMaxCap: number;
@@ -37,25 +40,28 @@ export interface SpawnDirectorConfig {
 }
 
 export const DEFAULT_SPAWN_CONFIG: SpawnDirectorConfig = {
-  hardMaxPopulation: 150,
+  hardMaxPopulation: 125,
   minSpawnDistance: 19,
   maxSpawnDistance: 28,
   arenaHalfSize: 72,
-  baseBudgetPerSec: 1.05,
-  budgetPerLevel: 0.44,
-  budgetLevelExponent: 1.12,
-  budgetPerMinute: 0.55,
+  baseBudgetPerSec: 1.12,
+  budgetPerLevel: 0.24,
+  budgetLevelExponent: 0.85,
+  budgetPerMinute: 0.72,
+  post45sBudgetBonus: 0.18,
+  post120sBudgetBonus: 0.22,
   maxBankedBudgetMultiplier: 4.5,
   buildupDurationSec: 15,
   surgeDurationSec: 9,
   breathingDurationSec: 6,
   surgeBudgetMultiplier: 1.32,
   breathingBudgetMultiplier: 0.28,
-  eliteUnlockLevel: 2,
+  eliteUnlockLevel: 3,
+  eliteUnlockTimeSec: 50,
   eliteBaseCooldownSec: 19,
   eliteMinCooldownSec: 12,
   eliteMaxCap: 4,
-  eliteCostMultiplier: 2.2,
+  eliteCostMultiplier: 3.5,
   performanceMinMult: 0.88,
   performanceMaxMult: 1.15,
 };
@@ -63,28 +69,28 @@ export const DEFAULT_SPAWN_CONFIG: SpawnDirectorConfig = {
 export const WAVE_COMPOSITIONS: WaveComposition[] = [
   {
     id: 'swarm_skirmish',
-    label: 'Swarm Skirmish',
+    label: 'Fast Horde',
     weights: { imp: 55, stalker: 35, blight: 10 },
   },
   {
     id: 'artillery_screen',
-    label: 'Artillery Screen',
+    label: 'Shooter Pack',
     weights: { imp: 40, golem: 22, spitter: 22, frostmage: 16 },
   },
   {
     id: 'flank_ambush',
-    label: 'Flank Ambush',
+    label: 'Ambush Wave',
     weights: { stalker: 45, imp: 25, blight: 20, frostmage: 10 },
   },
   {
     id: 'armored_vanguard',
-    label: 'Armored Vanguard',
+    label: 'Heavy Squad',
     weights: { golem: 34, imp: 32, blight: 18, pyromancer: 16 },
   },
   {
     id: 'mixed_siege',
-    label: 'Mixed Siege',
-    weights: { imp: 28, stalker: 20, golem: 15, blight: 13, spitter: 9, frostmage: 8, pyromancer: 7 },
+    label: 'Mixed Swarm',
+    weights: { imp: 21, stalker: 20, golem: 15, blight: 13, spitter: 9, frostmage: 8, pyromancer: 12 },
   },
 ];
 
@@ -182,6 +188,10 @@ export class SpawnDirector {
     return this.cfg;
   }
 
+  setHardMaxPopulation(cap: number): void {
+    this.cfg.hardMaxPopulation = Math.max(20, Math.round(cap));
+  }
+
   getSoftPopulationCap(level: number, elapsedSeconds: number): number {
     const mins = elapsedSeconds / 60;
     const soft = Math.round(24 + level * 9 + mins * 8);
@@ -194,7 +204,16 @@ export class SpawnDirector {
   computeBudgetPerSec(level: number, elapsedSeconds: number, hasActiveBoss = false): number {
     const mins = elapsedSeconds / 60;
     const levelGrowth = Math.pow(Math.max(0, level - 1), this.cfg.budgetLevelExponent) * this.cfg.budgetPerLevel;
-    const baseIncome = this.cfg.baseBudgetPerSec + levelGrowth + mins * this.cfg.budgetPerMinute;
+    const ramp45 =
+      elapsedSeconds > 45
+        ? Math.min(1, (elapsedSeconds - 45) / 45) * this.cfg.post45sBudgetBonus
+        : 0;
+    const ramp120 =
+      elapsedSeconds > 120
+        ? Math.min(1, (elapsedSeconds - 120) / 60) * this.cfg.post120sBudgetBonus
+        : 0;
+    const baseIncome =
+      (this.cfg.baseBudgetPerSec + levelGrowth + mins * this.cfg.budgetPerMinute) * (1 + ramp45 + ramp120);
 
     const phaseMult =
       this.phase === 'surge'
@@ -341,6 +360,7 @@ export class SpawnDirector {
     if (
       !hasActiveBoss &&
       playerLevel >= this.cfg.eliteUnlockLevel &&
+      elapsedSeconds >= this.cfg.eliteUnlockTimeSec &&
       activeElites < maxElitesAllowed &&
       this.eliteCooldown <= 0 &&
       projectedPop < popCap &&

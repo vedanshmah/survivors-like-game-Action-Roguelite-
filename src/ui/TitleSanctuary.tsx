@@ -12,24 +12,33 @@ import {
   Sparkles,
   Swords,
   Trophy,
+  User,
   Wind,
   Zap,
 } from 'lucide-react';
 import { BIOMES, BIOME_LIST } from '../game/data/biomes';
 import { HEROES, HERO_LIST, META_UPGRADES, PASSIVES, WEAPONS } from '../game/data/catalog';
+import {
+  loadSavedNickname,
+  saveNicknameLocally,
+  syncPlayerNickname,
+} from '../game/data/leaderboardApi';
 import { calculateSpentUpgradeShards, getMetaUpgradeCost } from '../game/data/metaStorage';
 import { BiomeId, HeroId, MetaState } from '../game/types';
 import { formatTime } from './HudOverlay';
+import { LeaderboardModal } from './LeaderboardModal';
 
 const HERO_OVERALL_HIGHLIGHTS: Record<HeroId, [string, string]> = {
-  vanguard: ['High HP · +18% Melee DMG & Armor', 'Dash: Shield Slam knockback + DR'],
-  arcanist: ['Caster · +20% DoT, +10% Haste & XP', 'Dash: Shock pulse arc'],
-  nightstalker: ['Swift Crit · +Pierce & Fast Dash', 'Dash: +25% Crit Chance burst'],
-  soulbinder: ['Summoner · Auto Spirit Wisps & Heal', 'Dash: Frost pulse + extra Wisp'],
+  vanguard: ['Spinning melee blades & high health', 'Dash: Pushes back + short shield'],
+  arcanist: ['Auto-aiming homing shots', 'Dash: Zaps nearby enemies'],
+  nightstalker: ['Fast spread spikes & high crit', 'Dash: +25% crit chance boost'],
+  soulbinder: ['Expanding freeze shockwave ring', 'Dash: Freeze blast + helper orb'],
 };
 
 interface TitleSanctuaryProps {
   meta: MetaState;
+  isPortrait?: boolean;
+  isTouchMode?: boolean;
   onSelectHero: (heroId: HeroId) => void;
   onUnlockHero: (heroId: HeroId) => void;
   onSelectSkin: (heroId: HeroId, skinId: string) => void;
@@ -55,6 +64,8 @@ function getHeroIcon(heroId: HeroId, color: string) {
 
 export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
   meta,
+  isPortrait = false,
+  isTouchMode = false,
   onSelectHero,
   onUnlockHero,
   onSelectSkin,
@@ -65,10 +76,22 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
   onStartRun,
 }) => {
   const [tab, setTab] = useState<'heroes' | 'armory'>('heroes');
+  const [nickname, setNickname] = useState<string>(() => loadSavedNickname());
+  const [nickSavedPulse, setNickSavedPulse] = useState(false);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
   const totalInvestedShards = calculateSpentUpgradeShards(meta.upgrades);
+
+  const commitNickname = () => {
+    const clean = saveNicknameLocally(nickname);
+    setNickname(clean);
+    void syncPlayerNickname(clean);
+    setNickSavedPulse(true);
+    window.setTimeout(() => setNickSavedPulse(false), 1200);
+  };
 
   return (
     <div
+      className="modal-backdrop"
       style={{
         position: 'fixed',
         inset: 0,
@@ -77,27 +100,81 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
-        justifyContent: 'center',
-        padding: '20px',
+        justifyContent: isPortrait ? 'flex-start' : 'center',
+        paddingTop: isPortrait ? 'max(14px, env(safe-area-inset-top))' : '20px',
+        paddingRight: isPortrait ? 'max(10px, env(safe-area-inset-right))' : '20px',
+        paddingBottom: isPortrait ? 'max(24px, env(safe-area-inset-bottom))' : '20px',
+        paddingLeft: isPortrait ? 'max(10px, env(safe-area-inset-left))' : '20px',
         overflowY: 'auto',
       }}
     >
-      {/* Title Header */}
-      <div style={{ textAlign: 'center', marginBottom: '16px' }}>
+      {/* Title Header — Vertically Stacked & Centered */}
+      <div
+        style={{
+          width: '100%',
+          margin: '0 auto 14px auto',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          textAlign: 'center',
+        }}
+      >
+        {/* Row 1 (Dead-Center): Logo + SWARMBREAK */}
         <div
           style={{
             display: 'inline-flex',
             alignItems: 'center',
+            justifyContent: 'center',
+            gap: '12px',
+          }}
+        >
+          <img
+            src="/favicon.svg?v=2"
+            alt="Swarmbreak logo"
+            style={{
+              width: isPortrait ? '30px' : 'clamp(34px, 3.8vw, 46px)',
+              height: isPortrait ? '30px' : 'clamp(34px, 3.8vw, 46px)',
+              borderRadius: '11px',
+              flexShrink: 0,
+              filter: 'drop-shadow(0 6px 18px rgba(34, 211, 238, 0.28))',
+            }}
+          />
+          <h1
+            className="font-display"
+            style={{
+              margin: 0,
+              lineHeight: 1.05,
+              fontSize: isPortrait ? 'clamp(26px, 7.2vw, 34px)' : 'clamp(30px, 4.4vw, 50px)',
+              fontWeight: 800,
+              letterSpacing: '0.06em',
+              background: 'linear-gradient(135deg, #f8fafc 0%, #7dd3fc 55%, #c084fc 100%)',
+              WebkitBackgroundClip: 'text',
+              WebkitTextFillColor: 'transparent',
+              textShadow: '0 8px 32px rgba(0, 0, 0, 0.5)',
+            }}
+          >
+            SWARMBREAK
+          </h1>
+        </div>
+
+        {/* Row 2 (Dead-Center): Genre Subtitle + Version Pill */}
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexWrap: 'wrap',
             gap: '8px',
-            padding: '4px 14px',
+            marginTop: '8px',
+            padding: isPortrait ? '4px 10px' : '4px 14px',
             borderRadius: '999px',
             background: 'rgba(56, 189, 248, 0.14)',
             border: '1px solid rgba(56, 189, 248, 0.35)',
             color: '#7dd3fc',
-            fontSize: '11px',
+            fontSize: isPortrait ? '9.5px' : '11px',
             fontWeight: 700,
-            letterSpacing: '0.16em',
-            marginBottom: '8px',
+            letterSpacing: isPortrait ? '0.1em' : '0.16em',
           }}
         >
           3D BULLET HEAVEN ACTION ROGUELITE
@@ -115,20 +192,6 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
             v{__APP_VERSION__}
           </span>
         </div>
-        <h1
-          className="font-display"
-          style={{
-            fontSize: 'clamp(30px, 4.4vw, 50px)',
-            fontWeight: 800,
-            letterSpacing: '0.06em',
-            background: 'linear-gradient(135deg, #f8fafc 0%, #7dd3fc 55%, #c084fc 100%)',
-            WebkitBackgroundClip: 'text',
-            WebkitTextFillColor: 'transparent',
-            textShadow: '0 8px 32px rgba(0, 0, 0, 0.5)',
-          }}
-        >
-          SWARMBREAK
-        </h1>
       </div>
 
       {/* Main Sanctuary Card */}
@@ -137,69 +200,153 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
         style={{
           width: '100%',
           maxWidth: '1080px',
-          borderRadius: '20px',
-          padding: '20px 22px',
+          borderRadius: isPortrait ? '16px' : '20px',
+          padding: isPortrait ? '14px 12px' : '20px 22px',
           display: 'flex',
           flexDirection: 'column',
-          gap: '16px',
+          gap: isPortrait ? '12px' : '16px',
         }}
       >
-        {/* Top Bar: Tabs + Soul Shards + Lifetime Stats */}
+        {/* Top Bar: Tabs + Player Name + Leaderboard + Lifetime Stats + Gems */}
         <div
           style={{
             display: 'flex',
             flexWrap: 'wrap',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: '12px',
+            gap: '10px',
             borderBottom: '1px solid rgba(148, 163, 184, 0.16)',
             paddingBottom: '12px',
           }}
         >
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <button
               onClick={() => setTab('heroes')}
               className={tab === 'heroes' ? 'btn-primary' : 'btn-secondary'}
-              style={{ padding: '8px 18px', display: 'flex', alignItems: 'center', gap: '7px' }}
+              style={{
+                padding: isPortrait ? '6px 10px' : '7px 14px',
+                fontSize: isPortrait ? '12px' : '13px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                whiteSpace: 'nowrap',
+              }}
             >
-              <Swords size={16} /> Champions ({meta.unlockedHeroes.length}/4)
+              <Swords size={15} /> Characters ({meta.unlockedHeroes.length}/4)
             </button>
             <button
               onClick={() => setTab('armory')}
               className={tab === 'armory' ? 'btn-primary' : 'btn-secondary'}
-              style={{ padding: '8px 18px', display: 'flex', alignItems: 'center', gap: '7px' }}
+              style={{
+                padding: isPortrait ? '6px 10px' : '7px 14px',
+                fontSize: isPortrait ? '12px' : '13px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                whiteSpace: 'nowrap',
+              }}
             >
-              <Shield size={16} /> Soul Shard Altar
+              <Shield size={15} /> Permanent Upgrades
             </button>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              flexWrap: 'wrap',
+            }}
+          >
+            {/* Player Name Bar (Widened so "Anonymous" and 16-char names fit completely) */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '5px 10px',
+                borderRadius: '10px',
+                background: 'rgba(15, 23, 42, 0.82)',
+                border: `1px solid ${nickSavedPulse ? 'rgba(52, 211, 153, 0.7)' : 'rgba(148, 163, 184, 0.28)'}`,
+                transition: 'border-color 0.2s ease',
+              }}
+            >
+              <User size={13} color="#7dd3fc" style={{ flexShrink: 0 }} />
+              <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                NAME
+              </span>
+              <input
+                type="text"
+                className="nickname-input"
+                maxLength={16}
+                value={nickname}
+                placeholder="Anonymous"
+                aria-label="Player Name"
+                onChange={(e) => setNickname(e.target.value)}
+                onBlur={commitNickname}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  }
+                }}
+                style={{
+                  width: isPortrait ? '118px' : '150px',
+                  minWidth: isPortrait ? '106px' : '144px',
+                  background: 'transparent',
+                  border: 'none',
+                  outline: 'none',
+                  color: '#f8fafc',
+                  fontWeight: 700,
+                }}
+              />
+            </div>
+
+            <button
+              onClick={() => setShowLeaderboard(true)}
+              className="btn-secondary"
+              style={{
+                padding: '7px 11px',
+                fontSize: '12px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                borderColor: 'rgba(251, 191, 36, 0.45)',
+                color: '#fde68a',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Trophy size={14} color="#fbbf24" />
+              Leaderboard
+            </button>
+
             {meta.totalRuns > 0 && (
-              <div style={{ display: 'flex', gap: '14px', fontSize: '12px', color: '#94a3b8' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <Trophy size={14} color="#38bdf8" /> Best: {formatTime(meta.bestTimeSeconds)}
+              <div style={{ display: 'flex', gap: '10px', fontSize: '11.5px', color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <Trophy size={13} color="#38bdf8" /> Best: {formatTime(meta.bestTimeSeconds)}
                 </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <Award size={14} color="#fb7185" /> Bosses: {meta.bossesDefeatedTotal}
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <Award size={13} color="#fb7185" /> Bosses: {meta.bossesDefeatedTotal}
                 </span>
               </div>
             )}
             <div
               style={{
-                padding: '6px 14px',
+                padding: '5px 12px',
                 borderRadius: '999px',
                 background: 'rgba(192, 132, 252, 0.16)',
                 border: '1px solid rgba(192, 132, 252, 0.5)',
                 display: 'flex',
                 alignItems: 'center',
-                gap: '6px',
+                gap: '5px',
                 color: '#e9d5ff',
+                fontSize: '12.5px',
                 fontWeight: 800,
+                whiteSpace: 'nowrap',
               }}
               className="font-mono-num"
             >
-              <Sparkles size={15} color="#c084fc" />
-              {meta.soulShards} Shards
+              <Sparkles size={14} color="#c084fc" />
+              {meta.soulShards} Gems
             </div>
           </div>
         </div>
@@ -225,7 +372,7 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                   textTransform: 'uppercase',
                 }}
               >
-                Choose Your Agent
+                Choose Your Character
               </span>
               <span
                 style={{
@@ -249,8 +396,8 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(228px, 1fr))',
-                gap: '12px',
+                gridTemplateColumns: isPortrait ? 'repeat(2, minmax(0, 1fr))' : 'repeat(auto-fit, minmax(228px, 1fr))',
+                gap: isPortrait ? '8px' : '12px',
               }}
             >
             {HERO_LIST.map((hero) => {
@@ -461,7 +608,7 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                             color: canAfford ? '#e9d5ff' : undefined,
                           }}
                         >
-                          <Lock size={13} /> Unlock ({hero.unlockCost} Shards)
+                          <Lock size={13} /> Unlock ({hero.unlockCost} Gems)
                         </button>
                         <div style={{ fontSize: '10px', color: '#94a3b8', textAlign: 'center' }}>
                           or {hero.milestoneUnlockText}
@@ -522,8 +669,8 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
               }}
             >
               <div style={{ fontSize: '12.5px', color: '#cbd5e1' }}>
-                Modest permanent blessings across all champions.{' '}
-                <span style={{ color: '#94a3b8' }}>Invested: {totalInvestedShards} Shards</span>
+                Permanent stat boosts for every character.{' '}
+                <span style={{ color: '#94a3b8' }}>Spent: {totalInvestedShards} Gems</span>
               </div>
               <button
                 type="button"
@@ -541,7 +688,7 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                 }}
               >
                 <RotateCcw size={13} />
-                Refund All (+{totalInvestedShards} Shards)
+                Refund All (+{totalInvestedShards} Gems)
               </button>
             </div>
 
@@ -600,7 +747,7 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                         color: maxed ? '#34d399' : canBuy ? '#e9d5ff' : undefined,
                       }}
                     >
-                      {maxed ? 'MAX RANK' : `Upgrade (${cost} Shards)`}
+                      {maxed ? 'MAXED' : `Upgrade (${cost} Gems)`}
                     </button>
                   </div>
                 );
@@ -630,7 +777,7 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <MapIcon size={13} color="#38bdf8" /> SELECT ARENA BIOME
+                <MapIcon size={13} color="#38bdf8" /> CHOOSE MAP
               </span>
               <span style={{ color: BIOMES[meta.selectedBiome || 'sunken_ruins'].accentColor }}>
                 ACTIVE: {BIOMES[meta.selectedBiome || 'sunken_ruins'].name.toUpperCase()}
@@ -640,8 +787,8 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-                gap: '10px',
+                gridTemplateColumns: isPortrait ? '1fr' : 'repeat(auto-fit, minmax(240px, 1fr))',
+                gap: isPortrait ? '8px' : '10px',
               }}
             >
               {BIOME_LIST.map((biome) => {
@@ -710,7 +857,7 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
                         }}
                       >
                         <Lock size={11} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
-                        {biome.unlockCost} Shards
+                        {biome.unlockCost} Gems
                       </button>
                     ) : (
                       <span
@@ -735,35 +882,44 @@ export const TitleSanctuary: React.FC<TitleSanctuaryProps> = ({
         <div
           style={{
             display: 'flex',
+            flexDirection: isPortrait ? 'column-reverse' : 'row',
             flexWrap: 'wrap',
-            alignItems: 'center',
+            alignItems: isPortrait ? 'stretch' : 'center',
             justifyContent: 'space-between',
-            gap: '14px',
+            gap: isPortrait ? '10px' : '14px',
             paddingTop: '6px',
           }}
         >
-          <div style={{ display: 'flex', gap: '14px', fontSize: '12px', color: '#94a3b8' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: isPortrait ? 'center' : 'flex-start', gap: isPortrait ? '10px' : '14px', fontSize: isPortrait ? '11px' : '12px', color: '#94a3b8' }}>
             <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <Zap size={14} color="#38bdf8" /> Auto-Targeting Combat
+              <Zap size={14} color="#38bdf8" /> Auto-Aim Weapons
             </span>
-            <span>Mouse Cursor: Steer · Click / SPACE: Hero Dash · Boss Every 10 Levels</span>
+            <span>{isTouchMode ? 'Thumbstick: Move · Tap Dash · Boss Every 6 Levels' : 'Mouse: Steer · Click / SPACE: Dash · Boss Every 6 Levels'}</span>
           </div>
 
           <button
-            onClick={onStartRun}
+            onClick={() => {
+              const clean = saveNicknameLocally(nickname);
+              setNickname(clean);
+              void syncPlayerNickname(clean);
+              onStartRun();
+            }}
             className="btn-primary"
             style={{
+              width: isPortrait ? '100%' : undefined,
               fontSize: '15.5px',
-              padding: '12px 32px',
+              padding: isPortrait ? '13px 20px' : '12px 32px',
               display: 'flex',
               alignItems: 'center',
+              justifyContent: 'center',
               gap: '9px',
             }}
           >
-            <Play size={18} fill="#ffffff" /> ENTER THE ARENA
+            <Play size={18} fill="#ffffff" /> START GAME
           </button>
         </div>
       </div>
+      {showLeaderboard && <LeaderboardModal onClose={() => setShowLeaderboard(false)} />}
     </div>
   );
 };

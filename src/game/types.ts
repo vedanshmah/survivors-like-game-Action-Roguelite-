@@ -69,9 +69,11 @@ export interface ChestRevealPayload {
   upgradeChoices: UpgradeChoice[];
 }
 
+export type TowerKind = 'heal' | 'power' | 'shield' | 'miniboss';
+
 export interface HudPointerTarget {
   id: string;
-  kind: 'chest' | 'shrine';
+  kind: 'chest' | 'shrine' | 'boss' | 'miniboss';
   tier?: ChestTier;
   label: string;
   color: string;
@@ -89,9 +91,25 @@ export type PerkId =
   | 'phantom_dash'
   | 'momentum_surge'
   | 'thorns_pulse'
-  | 'aegis_ward';
+  | 'aegis_ward'
+  | 'brawler_energy_slash'
+  | 'brawler_ground_slam'
+  | 'brawler_heavy_blades'
+  | 'brawler_blazing_spin'
+  | 'shooter_split_shots'
+  | 'shooter_piercing_bolts'
+  | 'shooter_rapid_burst'
+  | 'shooter_chain_spark'
+  | 'spiker_spike_nova'
+  | 'spiker_toxic_pop'
+  | 'spiker_ricochet'
+  | 'spiker_double_volley'
+  | 'pulser_double_pulse'
+  | 'pulser_frozen_zone'
+  | 'pulser_shatter_blast'
+  | 'pulser_pulse_rush';
 
-export type PerkCategory = 'Elemental' | 'Mobility' | 'Defense';
+export type PerkCategory = 'Elemental' | 'Mobility' | 'Defense' | 'Class';
 
 export interface PerkDef {
   id: PerkId;
@@ -100,6 +118,7 @@ export interface PerkDef {
   description: string;
   color: string;
   maxRank: number;
+  requiredHero?: HeroId;
   requiresAnyWeapon?: WeaponId[];
   requiresElement?: 'burn' | 'poison' | 'shock' | 'chill';
   requiresPairElements?: Array<'shock' | 'chill'>;
@@ -302,6 +321,7 @@ export type UpgradeCategory =
   | 'Passive'
   | 'Evolution'
   | 'Perk'
+  | 'Class'
   | 'Timed'
   | 'Blessing';
 
@@ -435,6 +455,8 @@ export interface HudSnapshot {
   skipsUsed: number;
   pendingLevelUps: number;
   vacuumActiveTimer: number;
+  frozenSlowTimer: number;
+  frozenSlowMaxDuration: number;
   obsidianWardReady: boolean;
   dashCooldownRatio: number; // 0 = ready, 1 = just used
   dashCooldownRemaining: number;
@@ -444,12 +466,15 @@ export interface HudSnapshot {
   skinId: string;
   biomeId: BiomeId;
   activeWisps: number;
-  obeliskStatus: {
-    active: boolean;
+  hitShieldCharges: number;
+  towerStatus: {
+    kind: TowerKind;
+    label: string;
+    sublabel: string;
+    color: string;
     progressRatio: number;
-    timeLeftSec: number;
-    distance: number;
     insideRing: boolean;
+    locked: boolean;
   } | null;
   weapons: ActiveWeaponState[];
   passives: ActivePassiveState[];
@@ -458,8 +483,22 @@ export interface HudSnapshot {
   activeBuffs: ActiveBuff[];
   activeShrine: { remainingSec: number; totalSec: number } | null;
   pointers: HudPointerTarget[];
+  bossPointer: HudPointerTarget | null;
+  miniBossPointer: HudPointerTarget | null;
+  bossPhaseFlashTick: number;
   nextBossLevel: number;
   spawnRatePerSec: number;
+  miniBoss: {
+    name: string;
+    hp: number;
+    maxHp: number;
+    phase: 1 | 2 | 3;
+    phaseThresholds: number[];
+    isEnraged: boolean;
+    isBerserk: boolean;
+    activeRogueWindow: { startPct: number; endPct: number } | null;
+    isAttacking: boolean;
+  } | null;
   boss: {
     id: BossId;
     name: string;
@@ -468,8 +507,10 @@ export interface HudSnapshot {
     hp: number;
     maxHp: number;
     phase: 1 | 2 | 3;
-    phaseThresholds: [number, number];
+    phaseThresholds: number[];
     isEnraged: boolean;
+    isBerserk: boolean;
+    activeRogueWindow: { startPct: number; endPct: number } | null;
     isEntering: boolean;
   } | null;
   bannerText: string | null;
@@ -480,11 +521,16 @@ export interface HudSnapshot {
   chestReveal: ChestRevealPayload | null;
   shrineOffers: ShrineOffer[];
   damageVignetteTick: number;
+  healVignetteTick: number;
+  showOnboardingHint: boolean;
+  firstLevelUpSessionHint: boolean;
   runResult: {
     victory: boolean;
     heroId: HeroId;
     biomeId: BiomeId;
     bossesDefeated: number;
+    miniBossesDefeated: number;
+    score: number;
     durationSeconds: number;
     kills: number;
     level: number;
@@ -492,6 +538,8 @@ export interface HudSnapshot {
     soulShardsEarned: number;
     chestsOpened: number;
     relicsCollected: RelicId[];
+    passivesCollected?: ActivePassiveState[];
+    perksCollected?: ActivePerkState[];
     newlyUnlockedHeroes?: HeroId[];
     newlyUnlockedSkins?: string[];
     newlyUnlockedBiomes?: BiomeId[];

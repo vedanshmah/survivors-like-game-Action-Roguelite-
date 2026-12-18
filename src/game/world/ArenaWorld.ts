@@ -174,7 +174,11 @@ export function generateArenaLayout(biomeId: BiomeId): {
  * Builds the procedural stylized low-poly 3D arena for the selected biome with
  * CanvasTexture floor, central landmark, perimeter cliffs, instanced props, lighting, and ambient points.
  */
-export function buildArenaWorld(scene: THREE.Scene, biomeId: BiomeId = 'sunken_ruins'): ArenaWorldInstance {
+export function buildArenaWorld(
+  scene: THREE.Scene,
+  biomeId: BiomeId = 'sunken_ruins',
+  ambientParticleScale = 1
+): ArenaWorldInstance {
   const biome = BIOMES[biomeId];
   const pal = biome.palette;
   const rootGroup = new THREE.Group();
@@ -418,8 +422,8 @@ export function buildArenaWorld(scene: THREE.Scene, biomeId: BiomeId = 'sunken_r
   obeliskMesh.instanceMatrix.needsUpdate = true;
   rootGroup.add(cliffMesh, obeliskMesh);
 
-  // 6. Lightweight Ambient Atmosphere Particles (1 THREE.Points draw call)
-  const pCount = ARENA_INTERACTIVE_CONFIG.ambientParticleCount;
+  // 6. Lightweight Ambient Atmosphere Particles (1 THREE.Points draw call, scaled on mobile)
+  const pCount = Math.max(40, Math.round(ARENA_INTERACTIVE_CONFIG.ambientParticleCount * ambientParticleScale));
   const pPositions = new Float32Array(pCount * 3);
   for (let i = 0; i < pCount; i++) {
     pPositions[i * 3] = (Math.random() * 2 - 1) * 42;

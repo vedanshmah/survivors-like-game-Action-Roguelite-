@@ -5,6 +5,8 @@ import { ShrineOffer } from '../game/types';
 interface ShrineShopModalProps {
   gold: number;
   offers: ShrineOffer[];
+  isPortrait?: boolean;
+  isTouchMode?: boolean;
   onBuy: (uid: string) => void;
   onLeave: () => void;
 }
@@ -25,6 +27,8 @@ function getOfferIcon(kind: ShrineOffer['kind'], color: string) {
 export const ShrineShopModal: React.FC<ShrineShopModalProps> = ({
   gold,
   offers,
+  isPortrait = false,
+  isTouchMode = false,
   onBuy,
   onLeave,
 }) => {
@@ -53,12 +57,12 @@ export const ShrineShopModal: React.FC<ShrineShopModalProps> = ({
   return (
     <div className="modal-backdrop">
       <div
-        className="glass-panel"
+        className="glass-panel modal-card-pop"
         style={{
-          width: '94vw',
-          maxWidth: '760px',
-          borderRadius: '20px',
-          padding: '24px 26px',
+          width: isPortrait ? '100%' : '94vw',
+          maxWidth: isPortrait ? '460px' : '760px',
+          borderRadius: isPortrait ? '16px' : '20px',
+          padding: isPortrait ? '16px 14px' : '24px 26px',
           borderColor: 'rgba(251, 191, 36, 0.65)',
           boxShadow: '0 0 38px rgba(251, 191, 36, 0.25)',
         }}
@@ -77,10 +81,10 @@ export const ShrineShopModal: React.FC<ShrineShopModalProps> = ({
             <Store size={22} color="#fbbf24" />
             <div>
               <h2 className="font-display" style={{ fontSize: '22px', fontWeight: 800, color: '#f8fafc' }}>
-                WANDERING SHRINE
+                ITEM SHOP
               </h2>
               <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-                Spend Run Gold for relics, blessings, or restoration (prices rise per purchase)
+                Spend Coins for bonus items, upgrades, or a full heal
               </div>
             </div>
           </div>
@@ -98,7 +102,7 @@ export const ShrineShopModal: React.FC<ShrineShopModalProps> = ({
           >
             <Coins size={16} color="#facc15" />
             <span className="font-mono-num" style={{ fontWeight: 900, color: '#fde047', fontSize: '15px' }}>
-              {gold} GOLD
+              {gold} COINS
             </span>
           </div>
         </div>
@@ -106,8 +110,8 @@ export const ShrineShopModal: React.FC<ShrineShopModalProps> = ({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-            gap: '12px',
+            gridTemplateColumns: isPortrait ? '1fr' : 'repeat(auto-fit, minmax(260px, 1fr))',
+            gap: isPortrait ? '9px' : '12px',
             marginBottom: '18px',
           }}
         >
@@ -178,7 +182,9 @@ export const ShrineShopModal: React.FC<ShrineShopModalProps> = ({
                     fontWeight: 800,
                   }}
                 >
-                  <span style={{ color: '#64748b' }}>[{idx + 1}]</span>
+                  <span style={{ color: '#64748b' }}>
+                    {isTouchMode ? (affordable ? 'Tap to Buy' : '') : `[${idx + 1}]`}
+                  </span>
                   {offer.purchased ? (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#34d399' }}>
                       <Check size={14} /> PURCHASED
@@ -194,7 +200,7 @@ export const ShrineShopModal: React.FC<ShrineShopModalProps> = ({
                       }}
                     >
                       <Coins size={13} />
-                      {offer.price} GOLD {!affordable && '· LOW GOLD'}
+                      {offer.price} COINS {!affordable && '· NEED COINS'}
                     </span>
                   )}
                 </div>
@@ -207,10 +213,17 @@ export const ShrineShopModal: React.FC<ShrineShopModalProps> = ({
           <button
             onClick={onLeave}
             className="btn-secondary"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '10px 22px' }}
+            style={{
+              width: isPortrait ? '100%' : undefined,
+              justifyContent: 'center',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '10px 22px',
+            }}
           >
             <X size={15} />
-            Leave Shrine & Resume [Esc / Space]
+            {isTouchMode ? 'Close Shop & Play' : 'Close Shop & Play [Esc / Space]'}
           </button>
         </div>
       </div>

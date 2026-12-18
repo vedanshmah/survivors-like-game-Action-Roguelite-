@@ -5,12 +5,16 @@ import { ChestRevealPayload } from '../game/types';
 
 interface ChestRevealModalProps {
   reveal: ChestRevealPayload;
+  isPortrait?: boolean;
+  isTouchMode?: boolean;
   onPickUpgrade: (uid: string) => void;
   onConfirm: () => void;
 }
 
 export const ChestRevealModal: React.FC<ChestRevealModalProps> = ({
   reveal,
+  isPortrait = false,
+  isTouchMode = false,
   onPickUpgrade,
   onConfirm,
 }) => {
@@ -48,12 +52,12 @@ export const ChestRevealModal: React.FC<ChestRevealModalProps> = ({
   return (
     <div className="modal-backdrop">
       <div
-        className="glass-panel"
+        className="glass-panel modal-card-pop"
         style={{
-          width: '94vw',
-          maxWidth: '820px',
-          borderRadius: '20px',
-          padding: '24px 26px',
+          width: isPortrait ? '100%' : '94vw',
+          maxWidth: isPortrait ? '460px' : '820px',
+          borderRadius: isPortrait ? '16px' : '20px',
+          padding: isPortrait ? '16px 14px' : '24px 26px',
           borderColor: tCfg.color,
           boxShadow: `0 0 42px ${tCfg.color}38`,
           textAlign: 'center',
@@ -103,7 +107,7 @@ export const ChestRevealModal: React.FC<ChestRevealModalProps> = ({
           >
             <Coins size={16} color="#facc15" />
             <span className="font-mono-num" style={{ fontWeight: 800, color: '#fde047' }}>
-              +{reveal.goldBonus} Gold
+              +{reveal.goldBonus} Coins
             </span>
           </div>
 
@@ -120,7 +124,7 @@ export const ChestRevealModal: React.FC<ChestRevealModalProps> = ({
           >
             <Sparkles size={16} color="#c084fc" />
             <span className="font-mono-num" style={{ fontWeight: 800, color: '#e9d5ff' }}>
-              +{reveal.shardBonus} Soul Shards
+              +{reveal.shardBonus} Gems
             </span>
           </div>
         </div>
@@ -144,7 +148,7 @@ export const ChestRevealModal: React.FC<ChestRevealModalProps> = ({
             <Gem size={22} color={reveal.relicUnlocked.color} />
             <div>
               <div style={{ fontSize: '0.72rem', fontWeight: 800, color: reveal.relicUnlocked.color }}>
-                NEW RELIC ACQUIRED (SEPARATE SLOT)
+                NEW BONUS ITEM!
               </div>
               <div style={{ fontWeight: 800, color: '#f8fafc', fontSize: '0.98rem' }}>
                 {reveal.relicUnlocked.name} —{' '}
@@ -158,16 +162,24 @@ export const ChestRevealModal: React.FC<ChestRevealModalProps> = ({
 
         {/* High-Tier Drafted Upgrades */}
         <div style={{ fontSize: '0.82rem', color: '#94a3b8', marginBottom: '10px' }}>
-          Choose a Relic Upgrade (<strong style={{ color: '#e2e8f0' }}>1–{reveal.upgradeChoices.length}</strong>) or press{' '}
-          <strong style={{ color: '#e2e8f0' }}>SPACE</strong> to claim top pick
+          {isTouchMode ? (
+            'Tap a Chest Upgrade card'
+          ) : (
+            <>
+              Pick a Chest Upgrade (<strong style={{ color: '#e2e8f0' }}>1–{reveal.upgradeChoices.length}</strong>) or press{' '}
+              <strong style={{ color: '#e2e8f0' }}>SPACE</strong> to grab top card
+            </>
+          )}
         </div>
 
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: `repeat(${Math.max(1, reveal.upgradeChoices.length)}, minmax(200px, 1fr))`,
-            gap: '12px',
-            marginBottom: '18px',
+            gridTemplateColumns: isPortrait
+              ? '1fr'
+              : `repeat(${Math.max(1, reveal.upgradeChoices.length)}, minmax(200px, 1fr))`,
+            gap: isPortrait ? '10px' : '12px',
+            marginBottom: '16px',
           }}
         >
           {reveal.upgradeChoices.map((c, idx) => {
@@ -199,7 +211,7 @@ export const ChestRevealModal: React.FC<ChestRevealModalProps> = ({
                       {c.category.toUpperCase()}
                     </span>
                     <span style={{ fontSize: '0.66rem', fontWeight: 900, color: rCol }}>
-                      {c.kind === 'synergy' ? 'EVOLUTION' : c.rarity.toUpperCase()}
+                      {c.kind === 'synergy' ? 'MAX UPGRADE' : c.rarity.toUpperCase()}
                     </span>
                   </div>
                   <div style={{ fontWeight: 800, color: '#f8fafc', fontSize: '0.96rem', marginBottom: '4px' }}>
@@ -228,7 +240,7 @@ export const ChestRevealModal: React.FC<ChestRevealModalProps> = ({
                   ))}
                 </div>
                 <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 700, marginTop: '6px' }}>
-                  [{idx + 1}] Select
+                  {isTouchMode ? 'Tap to Select' : `[${idx + 1}] Select`}
                 </div>
               </div>
             );
@@ -242,10 +254,17 @@ export const ChestRevealModal: React.FC<ChestRevealModalProps> = ({
             onConfirm();
           }}
           className="btn-primary"
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '10px 24px' }}
+          style={{
+            width: isPortrait ? '100%' : undefined,
+            justifyContent: 'center',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '10px 24px',
+          }}
         >
           <Check size={16} />
-          Claim Best Reward [Space / Enter]
+          {isTouchMode ? 'Claim Best Reward' : 'Claim Best Reward [Space / Enter]'}
         </button>
       </div>
     </div>

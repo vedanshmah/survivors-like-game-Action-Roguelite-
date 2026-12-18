@@ -22,11 +22,59 @@ html,
 body,
 #root {
   width: 100%;
-  height: 100%;
+  height: 100svh;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-dark);
   color: var(--text-main);
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.touch-canvas-lock {
+  touch-action: none;
+}
+
+button,
+.upgrade-card,
+.rarity-card,
+.btn-primary,
+.btn-secondary {
+  touch-action: manipulation;
+}
+
+.nickname-input {
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
+  font-size: 12.5px;
+}
+
+@media (pointer: coarse), (max-width: 768px) {
+  .nickname-input {
+    font-size: 16px !important;
+  }
+  .glass-panel {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(11, 15, 29, 0.92);
+  }
+  .modal-backdrop {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(4, 7, 18, 0.88);
+    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    justify-content: flex-start;
+  }
+  .upgrade-card:hover,
+  .rarity-card:hover {
+    transform: none;
+  }
 }
 
 .font-display {
@@ -44,7 +92,7 @@ body,
   inset: 0;
   pointer-events: none;
   overflow: hidden;
-  z-index: 15;
+  z-index: 10;
 }
 
 .dmg-float {
@@ -113,14 +161,54 @@ body,
   cursor: not-allowed;
 }
 
+@keyframes modalCardPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.93) translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.modal-card-pop {
+  animation: modalCardPop 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.loadout-tile {
+  position: relative;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.loadout-tile:hover {
+  transform: translateY(-2px) scale(1.06);
+  z-index: 30;
+}
+
+.loadout-tile .loadout-tooltip {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.loadout-tile:hover .loadout-tooltip,
+.loadout-tile:focus-visible .loadout-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
 /* Centered Overlay Modal Backdrop (Level-Up, Chest Reveal, Wandering Shrine) */
 .modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: rgba(4, 7, 18, 0.78);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(4, 7, 18, 0.8);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -207,13 +295,180 @@ body,
   animation: xpSurgeGlow 0.9s ease-in-out infinite;
 }
 
-.damage-vignette {
+@keyframes damageHitFlash {
+  0% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
+@keyframes healBorderFlash {
+  0% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+.damage-hit-flash {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 15;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 68%, rgba(239, 68, 68, 0.72) 100%);
+  animation: damageHitFlash 250ms ease-out forwards;
+}
+
+.heal-border-flash {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 14;
-  background: radial-gradient(circle at center, transparent 52%, rgba(239, 68, 68, 0.55) 100%);
-  animation: flashScreen 0.35s ease-out forwards;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 68%, rgba(34, 197, 94, 0.5) 100%);
+  animation: healBorderFlash 300ms ease-out forwards;
+}
+
+.frozen-edge-tint {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 11;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 74%, rgba(168, 85, 247, 0.24) 90%, rgba(125, 211, 252, 0.36) 100%);
+  transition: opacity 200ms ease;
+}
+
+.low-hp-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+  transition: opacity 260ms ease, background 260ms ease;
+}
+
+.low-hp-tier-0 {
+  opacity: 0;
+  background: transparent;
+}
+
+.low-hp-tier-1 {
+  opacity: 1;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 76%, rgba(220, 38, 38, 0.16) 100%);
+}
+
+.low-hp-tier-2 {
+  opacity: 1;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 72%, rgba(185, 28, 28, 0.35) 100%);
+}
+
+@keyframes tier3SlowPulse {
+  0%, 100% { opacity: 0.84; }
+  50% { opacity: 1; }
+}
+
+.low-hp-tier-3 {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 68%, rgba(185, 28, 28, 0.56) 100%);
+  animation: tier3SlowPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes tier4UrgentPulse {
+  0%, 100% { opacity: 0.78; }
+  50% { opacity: 1; }
+}
+
+.low-hp-tier-4 {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 66%, rgba(153, 27, 27, 0.76) 100%);
+  animation: tier4UrgentPulse 0.95s ease-in-out infinite;
+}
+
+@keyframes tier5Heartbeat {
+  0% { opacity: 0.78; }
+  22% { opacity: 1; }
+  40% { opacity: 0.84; }
+  62% { opacity: 1; }
+  100% { opacity: 0.78; }
+}
+
+.low-hp-tier-5 {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 64%, rgba(127, 29, 29, 0.92) 100%);
+  animation: tier5Heartbeat 0.75s ease-in-out infinite;
+}
+
+@keyframes lowHpBarPulse {
+  0%, 100% {
+    border-color: rgba(239, 68, 68, 0.55);
+    box-shadow: 0 0 12px rgba(239, 68, 68, 0.28);
+  }
+  50% {
+    border-color: rgba(248, 113, 113, 0.95);
+    box-shadow: 0 0 22px rgba(239, 68, 68, 0.65);
+  }
+}
+
+.low-hp-bar-pulse {
+  animation: lowHpBarPulse 0.9s ease-in-out infinite;
+}
+
+@keyframes bossBarFlash {
+  0% {
+    box-shadow: 0 0 36px rgba(255, 42, 60, 0.95), 0 0 0 2px rgba(253, 224, 71, 0.9);
+    filter: brightness(1.45);
+  }
+  100% {
+    box-shadow: 0 0 24px rgba(225, 29, 72, 0.4);
+    filter: brightness(1);
+  }
+}
+
+.boss-bar-flash {
+  animation: bossBarFlash 0.7s ease-out forwards;
+}
+
+@keyframes bossBerserkPulse {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+    box-shadow: 0 0 28px rgba(255, 23, 68, 0.72), 0 0 10px rgba(251, 191, 36, 0.45);
+  }
+  25% {
+    transform: translate3d(-1.5px, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, 0, 0);
+    box-shadow: 0 0 40px rgba(255, 23, 68, 0.98), 0 0 16px rgba(253, 224, 71, 0.8);
+  }
+  75% {
+    transform: translate3d(1.5px, 0, 0);
+  }
+}
+
+.boss-berserk-bar {
+  animation: bossBerserkPulse 0.42s ease-in-out infinite;
+}
+
+@keyframes berserkBadgeFlash {
+  0%, 100% {
+    background: rgba(255, 23, 68, 0.88);
+    color: #fff1f2;
+    box-shadow: 0 0 10px rgba(255, 23, 68, 0.8);
+  }
+  50% {
+    background: rgba(251, 191, 36, 0.95);
+    color: #1f080c;
+    box-shadow: 0 0 14px rgba(253, 224, 71, 0.95);
+  }
+}
+
+.berserk-badge-flash {
+  animation: berserkBadgeFlash 0.48s ease-in-out infinite;
+}
+
+@keyframes bossArrowPulse {
+  0%, 100% {
+    transform: translate(-50%, -50%) scale(1);
+    filter: drop-shadow(0 0 10px rgba(255, 42, 60, 0.75));
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.12);
+    filter: drop-shadow(0 0 18px rgba(255, 42, 60, 1));
+  }
+}
+
+.boss-arrow-pulse {
+  animation: bossArrowPulse 0.85s ease-in-out infinite;
 }
 
 /* Custom Scrollbars for modal lists */

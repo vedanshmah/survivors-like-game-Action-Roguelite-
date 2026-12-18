@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Obsidian badge backdrop gradient -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111a30" />
+      <stop offset="100%" stop-color="#0b1120" />
+    </linearGradient>
+
+    <!-- Crisp badge border highlight so it pops on both dark & light tabs -->
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.75" />
+      <stop offset="50%" stop-color="#64748b" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.65" />
+    </linearGradient>
+
+    <!-- Ambient core glow -->
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.45" />
+      <stop offset="45%" stop-color="#0284c7" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#0b1120" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Fractured crimson ring gradient -->
+    <linearGradient id="crimsonGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff4d5e" />
+      <stop offset="55%" stop-color="#f43f5e" />
+      <stop offset="100%" stop-color="#be123c" />
+    </linearGradient>
+
+    <!-- Radiant cyan-to-gold bursting blade/star gradient -->
+    <linearGradient id="bladeGrad" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#67e8f9" />
+      <stop offset="45%" stop-color="#22d3ee" />
+      <stop offset="78%" stop-color="#fde047" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+
+    <!-- Secondary diagonal gold-amber shard gradient -->
+    <linearGradient id="shardGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#fbbf24" />
+    </linearGradient>
+
+    <!-- Inner bright diamond core gradient -->
+    <linearGradient id="centerCoreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="55%" stop-color="#fef08a" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded-square badge -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bgGrad)" stroke="url(#rimGrad)" stroke-width="14" />
+
+  <!-- Subtle radial energy halo behind emblem -->
+  <circle cx="256" cy="256" r="210" fill="url(#coreGlow)" />
+
+  <!-- Fractured Crimson Swarm Ring (4 bold arcs separated by clean fracture gaps) -->
+  <g fill="none" stroke="url(#crimsonGrad)" stroke-width="34" stroke-linecap="butt">
+    <!-- Top-Right arc -->
+    <path d="M 304 114 A 150 150 0 0 1 398 208" />
+    <!-- Bottom-Right arc -->
+    <path d="M 398 304 A 150 150 0 0 1 304 398" />
+    <!-- Bottom-Left arc -->
+    <path d="M 208 398 A 150 150 0 0 1 114 304" />
+    <!-- Top-Left arc -->
+    <path d="M 114 208 A 150 150 0 0 1 208 114" />
+  </g>
+
+  <!-- Subtle outward crimson fracture chips for extra "break" energy -->
+  <g fill="#fb7185" opacity="0.9">
+    <polygon points="364,96 392,78 380,112" />
+    <polygon points="416,364 434,392 400,380" />
+    <polygon points="148,416 120,434 132,400" />
+    <polygon points="96,148 78,120 112,132" />
+  </g>
+
+  <!-- Secondary diagonal star shards -->
+  <polygon
+    points="256,154 282,230 358,256 282,282 256,358 230,282 154,256 230,230"
+    transform="rotate(45 256 256)"
+    fill="url(#shardGrad)"
+    opacity="0.92"
+  />
+
+  <!-- Primary 4-point energy star / blade bursting through the ring -->
+  <polygon
+    points="256,56 300,212 456,256 300,300 256,456 212,300 56,256 212,212"
+    fill="url(#bladeGrad)"
+    stroke="#0b1120"
+    stroke-width="10"
+    stroke-linejoin="round"
+  />
+
+  <!-- High-contrast central diamond core -->
+  <polygon
+    points="256,192 320,256 256,320 192,256"
+    fill="url(#centerCoreGrad)"
+    stroke="#0b1120"
+    stroke-width="8"
+    stroke-linejoin="round"
+  />
+</svg>

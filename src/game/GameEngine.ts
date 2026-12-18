@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ARENA_INTERACTIVE_CONFIG, BIOMES } from './data/biomes';
-import { BOSS_ROSTER, BOSS_SCHEDULE_CONFIG } from './data/bosses';
+import { computeArcadeScore } from '../shared/scoring';
+import { ADAPTIVE_BOSS_HAZARDS, BOSS_ROSTER, BOSS_SCHEDULE_CONFIG } from './data/bosses';
 import {
   CHARACTER_TRAIT_CONFIG,
   computeXpToNext,
@@ -8,6 +9,7 @@ import {
   LOOT_ECONOMY_CONFIG,
   PASSIVES,
   PERKS,
+  PLAYER_SURVIVAL_CONFIG,
   RELICS,
   RELIC_LIST,
   UPGRADE_DRAFT_CONFIG,
@@ -19,6 +21,7 @@ import { ENEMY_BEHAVIOR_CONFIG } from './data/enemyBehaviors';
 import { FloatingTextPool } from './engine/FloatingTextPool';
 import { ParticleSystem } from './engine/ParticleSystem';
 import { soundSynth } from './engine/SoundSynth';
+import { WorldCalloutPool } from './engine/WorldCalloutPool';
 import { ArenaInteractives, InteractivesCallbacks } from './systems/ArenaInteractives';
 import { BossScheduler } from './systems/BossScheduler';
 import {
@@ -29,7 +32,7 @@ import {
   STATUS_CONFIG,
   StatusKind,
 } from './systems/CombatPipeline';
-import { computeBossScaling, computeEnemyScaling } from './systems/DifficultyScaling';
+import { computeBossScaling, computeEnemyScaling, computeMiniBossStats } from './systems/DifficultyScaling';
 import { EnemyEntity, EnemyPool } from './systems/EnemyPool';
 import { LootPool } from './systems/LootPool';
 import { GlaiveSlot, ProjectilePool } from './systems/ProjectilePool';
@@ -48,6 +51,7 @@ import {
   ChestRevealPayload,
   ChestTier,
   HeroId,
+  HudPointerTarget,
   HudSnapshot,
   LootType,
   MetaState,
@@ -57,6 +61,7 @@ import {
   RelicId,
   ShrineOffer,
   TimedBuffId,
+  TowerKind,
   UpgradeChoice,
   WeaponId,
 } from './types';
@@ -96,6 +101,7 @@ export class GameEngine {
   private readonly lootPool: LootPool;
   private readonly particles: ParticleSystem;
   private readonly floatingText: FloatingTextPool;
+  private readonly worldCallouts: WorldCalloutPool;
   private readonly spawnDirector = new SpawnDirector({ arenaHalfSize: ARENA_HALF_SIZE });
   private readonly bossScheduler = new BossScheduler();
 
@@ -116,12 +122,19 @@ export class GameEngine {
   private readonly rayHit = new THREE.Vector3();
   private readonly pointerNdc = new THREE.Vector2(0, 0);
   private pointerActive = false;
+  private inputMode: 'mouse' | 'touch' =
+    typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+      ? 'touch'
+      : 'mouse';
+  private touchMoveX = 0;
+  private touchMoveZ = 0;
   private mouseTargetX = 0;
   private mouseTargetZ = 0;
   private readonly cursorReticleGroup: THREE.Group;
   private readonly cursorRingMesh: THREE.Mesh;
   private readonly playerAuraMesh: THREE.Mesh;
   private readonly playerAuraMat: THREE.MeshBasicMaterial;
+  private readonly playerFrostGroup: THREE.Group;
 
   // Player runtime state
   private heroId: HeroId = 'arcanist';
@@ -148,6 +161,9 @@ export class GameEngine {
   // Camera state
   private camX = 0;
   private camZ = CAM_OFFSET_Z;
+  private effectiveCamOffsetY = CAM_OFFSET_Y;
+  private effectiveCamOffsetZ = CAM_OFFSET_Z;
+  private portraitLookZOffset = 0;
   private shakeTrauma = 0;
 
   // Run progression state
@@ -160,6 +176,16 @@ export class GameEngine {
   private glaiveHitCooldowns = new Map<number, number>();
   private glaiveAngle = 0;
   private glacialHealCooldown = 0;
+
+  // Class Mutation runtime timers & cooldowns
+  private brawlerSlashTimer = 0;
+  private spikerDoubleVolleyTimer = 0;
+  private pulserEchoPendingTimer = 0;
+  private shooterChainCooldown = 0;
+  private spikerToxicPopCooldown = 0;
+  private frozenOutcomeWindow: boolean[] = [];
+  private hazardReliefActive = false;
+  private pulserShatterCooldown = 0;
 
   // Perk & Relic runtime timers & cooldowns
   private relics: RelicId[] = [];
@@ -203,11 +229,14 @@ export class GameEngine {
   private queuedDraftLevels: number[] = [];
   private kills = 0;
   private bossKillCount = 0;
+  private miniBossKillCount = 0;
   private soulShardsEarned = 0;
   private goldOrbsCollected = 0;
   private elapsedSeconds = 0;
   private activeBuffs: ActiveBuff[] = [];
   private playerChillTimer = 0;
+  private frozenSlowTimer = 0;
+  private frozenImmunityTimer = 0;
   private vacuumActiveTimer = 0;
   private arenaVacuumSpawnTimer: number = XP_PROGRESSION_CONFIG.vacuumDrops.arenaSpawnIntervalSec;
   private xpFloatAccum = 0;
@@ -216,8 +245,25 @@ export class GameEngine {
   private banishesLeft: number = UPGRADE_DRAFT_CONFIG.baseBanishesPerRun;
   private skipsUsed = 0;
   private damageVignetteTick = 0;
+  private healVignetteTick = 0;
+  private bossPhaseFlashTick = 0;
+  private hitShieldCharges = 0;
+  private bossBerserkSparkTimer = 0;
+  private pierceTextCooldown = 0;
+  private readonly pendingEchoSlams: Array<{
+    delay: number;
+    bx: number;
+    bz: number;
+    radius: number;
+    dmg: number;
+    color: string;
+  }> = [];
+  private onboardingMovedSec = 0;
+  private showOnboardingHint = true;
+  private hasCompletedFirstLevelUpInSession = false;
   private bannerText: string | null = null;
   private bannerTimer = 0;
+  private readonly bossProjVec = new THREE.Vector3();
 
   private levelUpChoices: UpgradeChoice[] = [];
   private levelUpTitle = 'LEVEL UP!';
@@ -236,21 +282,32 @@ export class GameEngine {
       const col = BIOMES[this.biomeId].palette.accentHex;
       this.particles.emitBurst(x, 0.7, z, col, 12, 6.5, 0.95, 0.35);
       soundSynth.playHit(false);
+      const pb = LOOT_ECONOMY_CONFIG.potionsAndBuffs;
+      const pityMult =
+        this.stats.hp / Math.max(1, this.stats.maxHp) < pb.clutchPityHpThreshold
+          ? pb.clutchPityDropMult
+          : 1.0;
+      const medChance = Math.min(0.65, pb.potionDropChanceDestructible * pityMult);
       const r = Math.random();
-      if (r < 0.07) {
+      if (r < 0.03) {
         this.lootPool.spawn('magnet', x, z, 1);
-      } else if (r < 0.22) {
+      } else if (r < 0.07 + medChance) {
         this.lootPool.spawn('heal', x, z, 1);
-      } else if (r < 0.38) {
-        const pu = r < 0.27 ? 'buff_overdrive' : r < 0.33 ? 'buff_aegis' : 'buff_gold_rush';
+      } else if (r < 0.42) {
+        const pu = r < 0.32 ? 'buff_overdrive' : r < 0.37 ? 'buff_aegis' : 'buff_gold_rush';
         this.lootPool.spawn(pu, x, z, 1);
       } else {
         this.lootPool.spawn('gold', x, z, 4 + Math.floor(Math.random() * 4));
       }
     },
+    onVolatileArmed: (x, z) => {
+      this.floatingText.spawn('DETONATING!', x, 2.15, z, 'burn');
+      this.particles.emitRing(x, z, 2.4, '#fde047', 0.35);
+      soundSynth.playHit(false);
+    },
     onVolatileDetonate: (x, z, radius, baseDmg, knockback) => {
-      this.particles.emitRing(x, z, radius, '#fb7185', 0.45);
-      this.particles.emitBurst(x, 1.0, z, '#f43f5e', 20, 10, 1.35, 0.45);
+      this.particles.emitRing(x, z, radius, '#fb923c', 0.45);
+      this.particles.emitBurst(x, 1.0, z, '#f59e0b', 20, 10, 1.35, 0.45);
       this.addShake(0.32);
       soundSynth.playExplosion();
       const hits = this.enemyPool.grid.queryRadiusInto(x, z, radius, this.queryBufA);
@@ -265,42 +322,84 @@ export class GameEngine {
     },
     onSpeedPadTrigger: (x, z) => {
       const cfg = ARENA_INTERACTIVE_CONFIG.speedPads;
-      this.activateTimedBuff('speed_pad', 'Ley-Line Surge', '#38bdf8', cfg.buffDurationSec);
+      this.activateTimedBuff('speed_pad', 'Speed Pad', '#38bdf8', cfg.buffDurationSec);
       this.particles.emitRing(x, z, cfg.triggerRadius * 2.2, '#38bdf8', 0.38);
+      this.floatingText.spawn('SPEED BOOST!', this.px, 2.45, this.pz, 'xp');
     },
-    onObeliskCaptured: (x, z) => {
-      this.particles.emitRing(x, z, 8, '#c084fc', 0.55);
-      this.particles.emitBurst(x, 1.4, z, '#c084fc', 24, 9.5, 1.4, 0.55);
-      this.addShake(0.35);
-      soundSynth.playLevelUp();
-      this.showBanner('OBELISK CONQUERED — AMBUSH & RARE CHEST!', 3.2);
-      this.lootPool.spawnChest('rare', x, z);
-
-      // Brief themed mini-ambush around obelisk
-      const cap = this.spawnDirector.getConfig().hardMaxPopulation;
-      let activePop = this.enemyPool.getActiveCounts().totalActive;
-      const scaled = computeEnemyScaling(this.level, this.elapsedSeconds, 'normal');
-      const count = ARENA_INTERACTIVE_CONFIG.obelisk.ambushEnemyCount;
-      const archPool: Array<'stalker' | 'spitter' | 'blight'> = ['stalker', 'spitter', 'blight'];
-      for (let s = 0; s < count && activePop < cap; s++) {
-        const a = (s / count) * Math.PI * 2;
-        const dist = 11 + Math.random() * 4;
-        this.enemyPool.spawn(
-          archPool[s % archPool.length],
-          x + Math.cos(a) * dist,
-          z + Math.sin(a) * dist,
-          scaled.hpMult,
-          scaled.speedMult,
-          scaled.dmgMult
+    onTowerChargeTick: (_kind: TowerKind, progressRatio: number) => {
+      soundSynth.playTowerChargeTick(progressRatio);
+    },
+    onTowerActivated: (kind: TowerKind, x: number, z: number) => {
+      const tc = ARENA_INTERACTIVE_CONFIG.towers;
+      if (kind === 'heal') {
+        soundSynth.playTowerActivate(false);
+        const rawHeal = Math.max(12, Math.round(this.stats.maxHp * tc.healRatio));
+        const healed = this.applyMeaningfulHeal(rawHeal, false);
+        this.particles.emitRing(x, z, 6.5, '#22c55e', 0.45);
+        this.particles.emitBurst(this.px, 1.0, this.pz, '#22c55e', 16, 7.5, 1.1, 0.45);
+        this.floatingText.spawn(`+${Math.max(1, healed)} HP`, this.px, 2.5, this.pz, 'heal');
+        this.showBanner(`HEAL TOWER! +${Math.max(1, healed)} HP`, 2.2);
+      } else if (kind === 'power') {
+        soundSynth.playTowerActivate(false);
+        this.activateTimedBuff('overdrive', 'Power Boost', '#facc15', tc.powerBuffDurationSec);
+        for (let c = 0; c < tc.powerCoinDropCount; c++) {
+          const a = (c / tc.powerCoinDropCount) * Math.PI * 2;
+          this.lootPool.spawn('gold', x + Math.cos(a) * 1.4, z + Math.sin(a) * 1.4, 2, 1.2);
+        }
+        this.particles.emitRing(x, z, 6.5, '#facc15', 0.45);
+        this.particles.emitBurst(x, 1.2, z, '#facc15', 18, 8.5, 1.2, 0.45);
+        this.showBanner('POWER TOWER! BOOST + COINS!', 2.4);
+      } else if (kind === 'shield') {
+        soundSynth.playTowerActivate(false);
+        this.hitShieldCharges = Math.max(this.hitShieldCharges, tc.shieldHitCharges);
+        this.activateTimedBuff('speed_pad', 'Speed Boost', '#22d3ee', tc.shieldSpeedDurationSec);
+        this.particles.emitRing(x, z, 6.5, '#22d3ee', 0.45);
+        this.particles.emitBurst(this.px, 1.0, this.pz, '#22d3ee', 16, 7.5, 1.1, 0.45);
+        this.floatingText.spawn('SHIELD READY!', this.px, 2.55, this.pz, 'shock');
+        this.showBanner(`SHIELD TOWER! ${tc.shieldHitCharges}-HIT SHIELD + SPEED!`, 2.4);
+      } else {
+        // Mini-Boss Tower shattered -> summon bracket-scaled Mini-Boss safely outside contact range
+        soundSynth.playTowerActivate(true);
+        this.particles.emitRing(x, z, 8.5, '#ff2a3c', 0.65);
+        this.particles.emitBurst(x, 1.6, z, '#f97316', 28, 10.5, 1.5, 0.6);
+        this.addShake(0.45);
+        const mbStats = computeMiniBossStats(this.level, this.getPlayerBossDpsFactor(), this.elapsedSeconds);
+        const angle = Math.atan2(x - this.px, z - this.pz) || 0;
+        let sx = Math.max(-ARENA_HALF_SIZE + 5, Math.min(ARENA_HALF_SIZE - 5, this.px + Math.sin(angle) * 14));
+        let sz = Math.max(-ARENA_HALF_SIZE + 5, Math.min(ARENA_HALF_SIZE - 5, this.pz + Math.cos(angle) * 14));
+        for (let o = 0; o < this.obstacles.length; o++) {
+          const obs = this.obstacles[o];
+          const dx = sx - obs.x;
+          const dz = sz - obs.z;
+          const minR = obs.radius + mbStats.radius + 1.2;
+          const d = Math.hypot(dx, dz);
+          if (d < minR && d > 0.001) {
+            sx = obs.x + (dx / d) * minR;
+            sz = obs.z + (dz / d) * minR;
+          }
+        }
+        const names = ['Tower Champion', 'Red Warchief', 'Iron Ravager', 'Ash Crusher'];
+        const name = names[(this.level + this.bossKillCount) % names.length];
+        this.enemyPool.spawnMiniBoss(
+          sx,
+          sz,
+          mbStats.hp,
+          mbStats.damage,
+          mbStats.speed,
+          mbStats.radius,
+          mbStats.scale,
+          name
         );
-        activePop++;
+        this.resetAdaptiveBossHazards();
+        this.showBanner('MINI-BOSS SUMMONED!', 2.2);
       }
     },
     onHazardTrigger: (biomeId, x, z, radius) => {
       const hc = ARENA_INTERACTIVE_CONFIG.environmentalHazards;
-      const col = biomeId === 'infernal_caldera' ? '#f97316' : biomeId === 'frozen_abyss' ? '#67e8f9' : '#2dd4bf';
+      // Strict danger language: all damaging/slowing environmental hazards burst in burning orange/red
+      const col = biomeId === 'frozen_abyss' ? '#f97316' : '#ff2a3c';
       this.particles.emitRing(x, z, radius, col, 0.42);
-      this.particles.emitBurst(x, 0.6, z, col, 14, 7, 1.1, 0.4);
+      this.particles.emitBurst(x, 0.6, z, '#f97316', 14, 7, 1.1, 0.4);
       const playerDist = Math.hypot(this.px - x, this.pz - z);
       const wFallback = this.weapons[0]?.id || HEROES[this.heroId].startingWeapon;
 
@@ -337,6 +436,52 @@ export class GameEngine {
         }
       }
     },
+    onFireCircleIgnite: (x, z, radius) => {
+      soundSynth.playFireWhoosh();
+      this.particles.emitRing(x, z, radius * 1.12, '#ff2a3c', 0.38);
+      this.particles.emitBurst(x, 0.75, z, '#f97316', 16, 7.5, 1.15, 0.45);
+    },
+    onFireCircleTick: (x, z, radius) => {
+      const fcCfg = ARENA_INTERACTIVE_CONFIG.fireCircles;
+      if (Math.hypot(this.px - x, this.pz - z) <= radius) {
+        this.damagePlayer(fcCfg.playerTickDamage, true, x, z);
+        this.particles.emitBurst(this.px, 0.7, this.pz, '#f97316', 4, 3.5, 0.75, 0.24);
+      }
+      const hits = this.enemyPool.grid.queryRadiusInto(x, z, radius, this.queryBufA);
+      const wFallback = this.weapons[0]?.id || HEROES[this.heroId].startingWeapon;
+      for (let i = 0; i < hits.length; i++) {
+        const e = hits[i];
+        if (e.active) {
+          this.applyDamageToEnemy(e, fcCfg.enemyTickDamage * Math.max(1, this.stats.might * 0.4), 0.05, 1.25, 0, x, z, wFallback);
+        }
+      }
+    },
+    onFrozenCircleSpawn: (_x, _z, _radius) => {
+      soundSynth.playIceCrack();
+    },
+    onFrozenCircleSnap: (x, z, radius) => {
+      const fzCfg = ARENA_INTERACTIVE_CONFIG.frozenCircles;
+      this.particles.emitRing(x, z, radius, '#ff2a3c', 0.32);
+      this.particles.emitBurst(x, 0.8, z, '#e879f9', 16, 7.5, 1.15, 0.42);
+      const wasPlayerHit =
+        this.dashTimer <= 0 &&
+        this.frozenSlowTimer <= 0 &&
+        this.frozenImmunityTimer <= 0 &&
+        Math.hypot(this.px - x, this.pz - z) <= radius;
+      if (wasPlayerHit) {
+        this.frozenSlowTimer = fzCfg.slowDurationSec;
+        soundSynth.playIceFreeze();
+        this.floatingText.spawn('FROZEN!', this.px, 2.6, this.pz, 'shock');
+        this.particles.emitRing(this.px, this.pz, 3.2, '#a855f7', 0.35);
+        this.emitHud();
+      }
+      const bossFightActive = Boolean(
+        this.enemyPool.getActiveBoss() || this.enemyPool.getActiveMiniBoss()
+      );
+      if (bossFightActive) {
+        this.recordBossFrozenOutcome(wasPlayerHit);
+      }
+    },
   };
 
   constructor(
@@ -352,10 +497,13 @@ export class GameEngine {
     this.onHudUpdate = onHudUpdate;
     this.onRunEnd = onRunEnd;
 
-    // Renderer
+    // Renderer (capped at 1.5x DPR on touch/mobile screens to keep frame pacing smooth & cool)
+    const initW = mountEl.clientWidth || 1280;
+    const initH = Math.max(1, mountEl.clientHeight || 720);
+    const isMobilePerf = this.inputMode === 'touch' || initW <= 768;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(mountEl.clientWidth, mountEl.clientHeight);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobilePerf ? 1.5 : 2));
+    this.renderer.setSize(initW, initH);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -367,14 +515,11 @@ export class GameEngine {
     this.scene.background = new THREE.Color('#090d1e');
     this.scene.fog = new THREE.FogExp2('#090d1e', 0.011);
 
-    this.camera = new THREE.PerspectiveCamera(
-      48,
-      mountEl.clientWidth / Math.max(1, mountEl.clientHeight),
-      0.5,
-      160
-    );
-    this.camera.position.set(0, CAM_OFFSET_Y, CAM_OFFSET_Z);
-    this.camera.lookAt(0, 0.8, 0);
+    this.camera = new THREE.PerspectiveCamera(48, initW / initH, 0.5, 180);
+    this.syncCameraFraming(initW, initH);
+    this.camZ = this.effectiveCamOffsetZ;
+    this.camera.position.set(0, this.effectiveCamOffsetY, this.effectiveCamOffsetZ);
+    this.camera.lookAt(0, 0.8, this.portraitLookZOffset);
 
     this.sunLight = new THREE.DirectionalLight('#fffbeb', 1.85);
     this.sunLight.position.set(16, 28, 14);
@@ -392,7 +537,7 @@ export class GameEngine {
 
     // World & Pooled Systems
     this.biomeId = initialMeta.selectedBiome || 'sunken_ruins';
-    this.arenaWorld = buildArenaWorld(this.scene, this.biomeId);
+    this.arenaWorld = buildArenaWorld(this.scene, this.biomeId, isMobilePerf ? 0.5 : 1);
     this.obstacles = this.arenaWorld.obstacles;
     const initPal = BIOMES[this.biomeId].palette;
     this.sunLight.color.set(initPal.sunColor);
@@ -406,6 +551,7 @@ export class GameEngine {
     this.arenaInteractives.configureBiome(this.biomeId, this.obstacles, this.arenaWorld.speedPadAnchors);
     this.particles = new ParticleSystem(this.scene, 1000);
     this.floatingText = new FloatingTextPool(this.damageLayerEl, 110);
+    this.worldCallouts = new WorldCalloutPool(this.scene, 12);
 
     this.heroMesh = buildHeroMesh(
       initialMeta.selectedHero,
@@ -468,6 +614,36 @@ export class GameEngine {
     this.playerAuraMesh.visible = false;
     this.scene.add(this.playerAuraMesh);
 
+    // Pooled 5-second Player Frost Shell + Spinning Frost Ring
+    this.playerFrostGroup = new THREE.Group();
+    const frRingGeo = new THREE.RingGeometry(0.95, 1.28, 10).rotateX(-Math.PI / 2);
+    const frRingMat = new THREE.MeshBasicMaterial({
+      color: '#c084fc',
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const frRing = new THREE.Mesh(frRingGeo, frRingMat);
+    frRing.position.y = 0.09;
+
+    const frShellGeo = new THREE.OctahedronGeometry(1.05, 0);
+    const frShellMat = new THREE.MeshBasicMaterial({
+      color: '#e9d5ff',
+      transparent: true,
+      opacity: 0.3,
+      wireframe: true,
+      depthWrite: false,
+    });
+    const frShell = new THREE.Mesh(frShellGeo, frShellMat);
+    frShell.position.y = 1.05;
+    frShell.scale.set(1, 1.35, 1);
+
+    this.playerFrostGroup.add(frRing, frShell);
+    this.playerFrostGroup.visible = false;
+    this.scene.add(this.playerFrostGroup);
+
     this.initStatsFromMeta(initialMeta);
     this.bindEvents();
 
@@ -478,14 +654,73 @@ export class GameEngine {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('pointerdown', this.handleGlobalPointerDown, { passive: true });
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('mousedown', this.handleMouseDown);
     window.addEventListener('blur', this.handleBlur);
   }
 
+  private handleGlobalPointerDown = (e: PointerEvent): void => {
+    soundSynth.unlock();
+    if (e.pointerType === 'touch' && this.inputMode !== 'touch') {
+      this.setInputMode('touch');
+    } else if (e.pointerType === 'mouse' && this.inputMode !== 'mouse') {
+      this.setInputMode('mouse');
+    }
+  };
+
+  setInputMode(mode: 'mouse' | 'touch'): void {
+    if (this.inputMode === mode) return;
+    this.inputMode = mode;
+    if (mode === 'touch') {
+      this.pointerActive = false;
+      this.cursorReticleGroup.visible = false;
+    } else {
+      this.touchMoveX = 0;
+      this.touchMoveZ = 0;
+    }
+    this.handleResize();
+  }
+
+  setTouchMoveVector(dx: number, dz: number): void {
+    this.touchMoveX = dx;
+    this.touchMoveZ = dz;
+  }
+
+  triggerDash(): void {
+    soundSynth.unlock();
+    if (this.phase === 'playing') {
+      this.dashQueued = true;
+    }
+  }
+
+  private syncCameraFraming(w: number, h: number): void {
+    const safeW = Math.max(1, w);
+    const safeH = Math.max(1, h);
+    const aspect = safeW / safeH;
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+
+    if (aspect < 1) {
+      // Portrait phone framing: pull overhead camera back so horizontal arena awareness matches desktop
+      // and shift look-target slightly lower (+Z) so the player stays above the bottom thumb zone
+      const pull = Math.min(1.68, Math.max(1.0, 0.92 / Math.max(0.5, aspect)));
+      this.effectiveCamOffsetY = CAM_OFFSET_Y * pull;
+      this.effectiveCamOffsetZ = CAM_OFFSET_Z * pull;
+      this.portraitLookZOffset = 2.4 * (pull - 1);
+    } else {
+      this.effectiveCamOffsetY = CAM_OFFSET_Y;
+      this.effectiveCamOffsetZ = CAM_OFFSET_Z;
+      this.portraitLookZOffset = 0;
+    }
+  }
+
   private handlePointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch' || this.inputMode === 'touch') return;
     const rect = this.mountEl.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -494,7 +729,7 @@ export class GameEngine {
   };
 
   private handleMouseDown = (e: MouseEvent): void => {
-    if (this.phase !== 'playing' || e.button !== 0) return;
+    if (this.inputMode === 'touch' || this.phase !== 'playing' || e.button !== 0) return;
     // Ignore clicks on interactive HUD buttons
     if ((e.target as HTMLElement | null)?.closest('button')) return;
     const rect = this.mountEl.getBoundingClientRect();
@@ -507,11 +742,13 @@ export class GameEngine {
   };
 
   private handleResize = (): void => {
-    const w = this.mountEl.clientWidth;
+    const w = Math.max(1, this.mountEl.clientWidth);
     const h = Math.max(1, this.mountEl.clientHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.syncCameraFraming(w, h);
+    const maxDpr = this.inputMode === 'touch' || w <= 768 ? 1.5 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.setSize(w, h);
+    this.spawnDirector.setHardMaxPopulation(this.inputMode === 'touch' || w <= 768 ? 95 : 125);
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -539,6 +776,8 @@ export class GameEngine {
 
   private handleBlur = (): void => {
     this.keys.clear();
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
   };
 
   private initStatsFromMeta(meta: MetaState): void {
@@ -589,7 +828,8 @@ export class GameEngine {
     if (this.biomeId !== nextBiome) {
       this.arenaWorld.dispose();
       this.biomeId = nextBiome;
-      this.arenaWorld = buildArenaWorld(this.scene, nextBiome);
+      const isMobilePerf = this.inputMode === 'touch' || (this.mountEl.clientWidth || 1280) <= 768;
+      this.arenaWorld = buildArenaWorld(this.scene, nextBiome, isMobilePerf ? 0.5 : 1);
       this.obstacles = this.arenaWorld.obstacles;
       this.lootPool.setObstacles(this.obstacles);
       const pal = BIOMES[nextBiome].palette;
@@ -608,6 +848,7 @@ export class GameEngine {
     this.lootPool.clear();
     this.particles.clear();
     this.floatingText.clear();
+    this.worldCallouts.clear();
     this.glaiveHitCooldowns.clear();
     this.clearWisps();
 
@@ -625,7 +866,9 @@ export class GameEngine {
     this.pvx = 0;
     this.pvz = 0;
     this.camX = 0;
-    this.camZ = CAM_OFFSET_Z;
+    this.camZ = this.effectiveCamOffsetZ;
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
     this.dashTimer = 0;
     this.dashCooldown = 0;
     this.invulnTimer = 0;
@@ -637,9 +880,11 @@ export class GameEngine {
     this.level = 1;
     this.xp = 0;
     this.xpToNext = computeXpToNext(1);
+    this.resetAdaptiveBossHazards();
     this.queuedDraftLevels = [];
     this.kills = 0;
     this.bossKillCount = 0;
+    this.miniBossKillCount = 0;
     this.soulShardsEarned = 0;
     this.goldOrbsCollected = 0;
     this.elapsedSeconds = 0;
@@ -677,10 +922,28 @@ export class GameEngine {
     this.pendingChestQueue = [];
     this.chestReveal = null;
     this.playerAuraMesh.visible = false;
+    this.playerFrostGroup.visible = false;
     this.playerChillTimer = 0;
+    this.frozenSlowTimer = 0;
+    this.frozenImmunityTimer = 0;
     this.glacialHealCooldown = 0;
+    this.brawlerSlashTimer = 0;
+    this.spikerDoubleVolleyTimer = 0;
+    this.pulserEchoPendingTimer = 0;
+    this.shooterChainCooldown = 0;
+    this.spikerToxicPopCooldown = 0;
+    this.pulserShatterCooldown = 0;
     this.isCurrentDraftChest = false;
     this.pendingChestRolls = 0;
+    this.bossPhaseFlashTick = 0;
+    this.hitShieldCharges = 0;
+    this.bossBerserkSparkTimer = 0;
+    this.pierceTextCooldown = 0;
+    this.pendingEchoSlams.length = 0;
+    this.damageVignetteTick = 0;
+    this.healVignetteTick = 0;
+    this.onboardingMovedSec = 0;
+    this.showOnboardingHint = true;
     this.runEnded = false;
     this.bannerText = 'SURVIVE THE HORDE!';
     this.bannerTimer = 2.8;
@@ -709,11 +972,14 @@ export class GameEngine {
 
     this.heroMesh.position.set(0, 0, 0);
     this.heroMesh.rotation.set(0, 0, 0);
-    this.camera.position.set(this.camX, CAM_OFFSET_Y, this.camZ);
-    this.camera.lookAt(0, 0.8, 0);
+    this.camZ = this.effectiveCamOffsetZ;
+    this.camera.position.set(this.camX, this.effectiveCamOffsetY, this.camZ);
+    this.camera.lookAt(0, 0.8, this.portraitLookZOffset);
 
     this.phase = 'controls';
     this.keys.clear();
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
     this.dashQueued = false;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -743,6 +1009,7 @@ export class GameEngine {
     this.lootPool.clear();
     this.particles.clear();
     this.floatingText.clear();
+    this.worldCallouts.clear();
     this.clearWisps();
     this.scene.remove(this.heroMesh);
     disposeHeroGroup(this.heroMesh);
@@ -751,9 +1018,40 @@ export class GameEngine {
     this.px = 0;
     this.pz = 0;
     this.playerAuraMesh.visible = false;
+    this.playerFrostGroup.visible = false;
+    this.frozenSlowTimer = 0;
+    this.frozenImmunityTimer = 0;
+    this.bossBerserkSparkTimer = 0;
+    this.pierceTextCooldown = 0;
+    this.pendingEchoSlams.length = 0;
+    this.arenaInteractives.resetBossSurge();
+    this.resetAdaptiveBossHazards();
     this.cursorReticleGroup.visible = false;
     this.phase = 'title';
     this.emitHud();
+  }
+
+  private resetAdaptiveBossHazards(): void {
+    this.frozenOutcomeWindow = [];
+    this.hazardReliefActive = false;
+  }
+
+  private recordBossFrozenOutcome(wasPlayerHit: boolean): void {
+    const cfg = ADAPTIVE_BOSS_HAZARDS;
+    this.frozenOutcomeWindow.push(wasPlayerHit);
+    if (this.frozenOutcomeWindow.length > cfg.windowSize) {
+      this.frozenOutcomeWindow.shift();
+    }
+    const recentHits = this.frozenOutcomeWindow.filter(Boolean).length;
+    if (!this.hazardReliefActive && recentHits >= cfg.easeOffHitThreshold) {
+      this.hazardReliefActive = true;
+    } else if (
+      this.hazardReliefActive &&
+      this.frozenOutcomeWindow.length === cfg.windowSize &&
+      recentHits <= cfg.restoreHitThreshold
+    ) {
+      this.hazardReliefActive = false;
+    }
   }
 
   setPaused(paused: boolean): void {
@@ -761,6 +1059,8 @@ export class GameEngine {
       this.phase = 'paused';
       this.cursorReticleGroup.visible = false;
       this.keys.clear();
+      this.touchMoveX = 0;
+      this.touchMoveZ = 0;
       this.emitHud();
     } else if (!paused && this.phase === 'paused') {
       this.phase = 'playing';
@@ -821,6 +1121,7 @@ export class GameEngine {
     const choice = this.levelUpChoices.find((c) => c.uid === uid);
     if (!choice) return;
 
+    this.hasCompletedFirstLevelUpInSession = true;
     this.applyUpgradeChoice(choice);
     this.consumeNextQueuedModal(choice.color);
   }
@@ -867,16 +1168,38 @@ export class GameEngine {
 
   skipUpgrade(): void {
     if (this.phase !== 'levelup') return;
+    this.hasCompletedFirstLevelUpInSession = true;
     this.skipsUsed++;
     const sr = UPGRADE_DRAFT_CONFIG.skipReward;
     const xpGain = Math.round(this.xpToNext * sr.xpRefundRatio);
     this.xp = Math.min(this.xpToNext - 1, this.xp + xpGain);
     const healGain = sr.healFlat;
-    this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + healGain);
-    this.floatingText.spawn(`+${healGain} HP · +${xpGain} XP`, this.px, 2.2, this.pz, 'heal');
+    const healed = this.applyMeaningfulHeal(healGain, false);
+    this.floatingText.spawn(`+${healed > 0 ? healed : healGain} HP · +${xpGain} XP`, this.px, 2.2, this.pz, 'heal');
     soundSynth.playXp(6);
 
     this.consumeNextQueuedModal('#38bdf8');
+  }
+
+  /**
+   * Applies a discrete burst heal (Medkit, Heal Tower, Skip bonus, etc.) and triggers
+   * a soft green border pulse + optional floating +HP popup without firing on passive HP/s regen.
+   */
+  private applyMeaningfulHeal(amount: number, showFloat = true, floatLabel = ''): number {
+    if (amount <= 0) return 0;
+    const prev = this.stats.hp;
+    this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + amount);
+    const gained = Math.round(this.stats.hp - prev);
+    if (gained > 0) {
+      this.healVignetteTick++;
+      if (showFloat) {
+        this.floatingText.spawn(`+${gained} HP${floatLabel}`, this.px, 2.3, this.pz, 'heal');
+      }
+      if (this.phase === 'playing') {
+        this.emitHud();
+      }
+    }
+    return gained;
   }
 
   /**
@@ -935,6 +1258,8 @@ export class GameEngine {
     this.phase = 'chest';
     this.cursorReticleGroup.visible = false;
     this.keys.clear();
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
     soundSynth.playLevelUp();
     this.emitHud();
   }
@@ -998,8 +1323,8 @@ export class GameEngine {
     offers.push({
       uid: 'shrine_tactical',
       kind: 'reroll_banish',
-      title: 'Tactician Cache',
-      description: 'Grants +1 Reroll and +1 Banish charge for future drafts.',
+      title: 'Card Reroll Pack',
+      description: 'Adds +1 New Cards and +1 Remove charge.',
       price: Math.round(bp.rerollBanishPack * scale),
       purchased: false,
       color: '#38bdf8',
@@ -1008,8 +1333,8 @@ export class GameEngine {
     offers.push({
       uid: 'shrine_heal',
       kind: 'full_heal',
-      title: 'Sanctuary Restoration',
-      description: 'Restores 100% HP and grants +15 Max HP.',
+      title: 'Full Heal + HP',
+      description: 'Restores 100% HP and adds +15 Max HP.',
       price: Math.round(bp.fullHeal * scale),
       purchased: false,
       color: '#34d399',
@@ -1019,6 +1344,8 @@ export class GameEngine {
     this.phase = 'shrine';
     this.cursorReticleGroup.visible = false;
     this.keys.clear();
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
     soundSynth.playLevelUp();
     this.emitHud();
   }
@@ -1041,7 +1368,7 @@ export class GameEngine {
       this.banishesLeft += 1;
     } else if (offer.kind === 'full_heal') {
       this.stats.maxHp += 15;
-      this.stats.hp = this.stats.maxHp;
+      this.applyMeaningfulHeal(this.stats.maxHp - this.stats.hp, true);
     }
 
     // Scale remaining unpurchased offers smoothly per purchase
@@ -1099,7 +1426,7 @@ export class GameEngine {
       if (w) {
         w.evolved = true;
         w.level = Math.min(5, w.level + 1);
-        this.showBanner(`SYNERGY AWAKENED: ${WEAPONS[w.id].evolvedName.toUpperCase()}!`, 3.4);
+        this.showBanner(`MAX UPGRADE: ${WEAPONS[w.id].evolvedName.toUpperCase()}!`, 3.4);
       }
       return;
     }
@@ -1202,7 +1529,7 @@ export class GameEngine {
           break;
         case 'heal':
           this.stats.maxHp += Math.round(12 * mult);
-          this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + Math.round(this.stats.maxHp * 0.45));
+          this.applyMeaningfulHeal(Math.round(this.stats.maxHp * 0.45), true);
           break;
         case 'shards':
           this.soulShardsEarned += Math.round(12 * mult);
@@ -1220,6 +1547,7 @@ export class GameEngine {
   draftChestMultiUpgrades(count = 3): UpgradeChoice[] {
     return rollChestMultiUpgrades(
       {
+        heroId: this.heroId,
         weapons: this.weapons,
         passives: this.passives,
         perks: this.perks,
@@ -1240,6 +1568,7 @@ export class GameEngine {
     this.levelUpChoices = isChest
       ? this.draftChestMultiUpgrades(3)
       : rollUpgradeChoices({
+          heroId: this.heroId,
           weapons: this.weapons,
           passives: this.passives,
           perks: this.perks,
@@ -1248,12 +1577,12 @@ export class GameEngine {
           banishedKeys: this.banishedKeys,
           previousBanishKeys: isRefresh ? this.previousDraftKeys : undefined,
           isChest: false,
-          normalSlots: 2,
-          includeTimed: true,
         });
     this.phase = 'levelup';
     this.cursorReticleGroup.visible = false;
     this.keys.clear();
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
     if (!isRefresh) soundSynth.playLevelUp();
     this.emitHud();
   }
@@ -1369,6 +1698,19 @@ export class GameEngine {
     if (this.playerChillTimer > 0) {
       this.playerChillTimer = Math.max(0, this.playerChillTimer - dt);
     }
+    if (this.frozenSlowTimer > 0) {
+      this.frozenSlowTimer = Math.max(0, this.frozenSlowTimer - dt);
+      if (this.frozenSlowTimer <= 0) {
+        this.frozenImmunityTimer = ARENA_INTERACTIVE_CONFIG.frozenCircles.immunityGraceSec;
+        this.playerFrostGroup.visible = false;
+        this.emitHud();
+      }
+    } else if (this.frozenImmunityTimer > 0) {
+      this.frozenImmunityTimer = Math.max(0, this.frozenImmunityTimer - dt);
+    }
+    if (this.pierceTextCooldown > 0) {
+      this.pierceTextCooldown = Math.max(0, this.pierceTextCooldown - dt);
+    }
     if (this.momentumSurgeTimer > 0) this.momentumSurgeTimer = Math.max(0, this.momentumSurgeTimer - dt);
     if (this.thornsPulseCooldown > 0) this.thornsPulseCooldown = Math.max(0, this.thornsPulseCooldown - dt);
     if (this.aegisWardCooldown > 0) this.aegisWardCooldown = Math.max(0, this.aegisWardCooldown - dt);
@@ -1402,7 +1744,7 @@ export class GameEngine {
         LOOT_ECONOMY_CONFIG.soulShards.survivalMilestoneAmount +
         (curMinute - 1) * LOOT_ECONOMY_CONFIG.soulShards.milestonePerMinuteBonus;
       const gained = this.grantSoulShards(baseShards);
-      this.floatingText.spawn(`+${gained} Shards (Milestone)`, this.px, 2.75, this.pz, 'crit');
+      this.floatingText.spawn(`+${gained} Gems (Bonus)`, this.px, 2.75, this.pz, 'crit');
     }
 
     // Batched floating +XP numbers so magnet waves remain crisp and clutter-free
@@ -1434,7 +1776,7 @@ export class GameEngine {
       this.shrineActive = true;
       this.shrineRemainingSec = sc.activeLifetimeSec;
       this.shrineNextSpawnSec = this.elapsedSeconds + sc.respawnIntervalSec;
-      this.showBanner('WANDERING SHRINE APPEARED — SPEND GOLD BEFORE IT FADES!', 3.2);
+      this.showBanner('ITEM SHOP OPEN — SPEND COINS BEFORE IT CLOSES!', 3.2);
     } else if (this.shrineActive) {
       this.shrineRemainingSec -= dt;
       if (this.shrineRemainingSec <= 0) {
@@ -1449,7 +1791,7 @@ export class GameEngine {
 
     // Sync subtle Player Three.js Power-Up / Obsidian Ward Aura
     const hasOverdrive = this.hasBuff('overdrive');
-    const hasAegis = this.hasBuff('aegis');
+    const hasAegis = this.hasBuff('aegis') || this.hitShieldCharges > 0;
     const hasRush = this.hasBuff('gold_rush');
     const wardReady = this.hasRelic('obsidian_ward') && this.obsidianWardTimer <= 0;
     if (hasAegis || hasOverdrive || hasRush || wardReady) {
@@ -1463,6 +1805,14 @@ export class GameEngine {
       );
     } else {
       this.playerAuraMesh.visible = false;
+    }
+
+    if (this.frozenSlowTimer > 0) {
+      this.playerFrostGroup.visible = true;
+      this.playerFrostGroup.position.set(this.px, 0, this.pz);
+      this.playerFrostGroup.rotation.y += dt * 1.9;
+    } else {
+      this.playerFrostGroup.visible = false;
     }
 
     // Passive HP Regen
@@ -1487,18 +1837,33 @@ export class GameEngine {
     this.updateProjectilesAndHazards(dt);
 
     // 6. Enemy AI, Powers, Contact & Boss Combat
-    this.enemyPool.update(dt, this.px, this.pz, this.obstacles, {
-      onBossSlam: (bx, bz, radius, dmg, color = '#f43f5e') => {
-        this.particles.emitRing(bx, bz, radius, color, 0.42);
-        this.particles.emitBurst(bx, 0.8, bz, color, 18, 9.5, 1.4, 0.5);
-        this.addShake(0.45);
-        soundSynth.playExplosion();
-        if (Math.hypot(this.px - bx, this.pz - bz) <= radius) {
-          this.damagePlayer(dmg);
-        }
-      },
+    this.enemyPool.update(
+      dt,
+      this.px,
+      this.pz,
+      this.obstacles,
+      {
+        onBossSlam: (bx, bz, radius, dmg, color = '#f43f5e', doublePulse = false) => {
+          this.particles.emitRing(bx, bz, radius, color, 0.42);
+          this.particles.emitBurst(bx, 0.8, bz, color, 18, 9.5, 1.4, 0.5);
+          this.addShake(0.45);
+          soundSynth.playExplosion();
+          if (Math.hypot(this.px - bx, this.pz - bz) <= radius) {
+            this.damagePlayer(dmg, false, bx, bz, true);
+          }
+          if (doublePulse) {
+            this.pendingEchoSlams.push({
+              delay: 0.22,
+              bx,
+              bz,
+              radius: radius * 1.24,
+              dmg: Math.round(dmg * 0.72),
+              color: '#ff2a3c',
+            });
+          }
+        },
       onBossSummon: (bx, bz, bossPhase) => {
-        this.particles.emitRing(bx, bz, 4.8, '#2dd4bf', 0.4);
+        this.particles.emitRing(bx, bz, 4.8, '#ff2a3c', 0.4);
         const scaled = computeEnemyScaling(this.level, this.elapsedSeconds, 'normal');
         const desiredCount = bossPhase === 3 ? 5 : bossPhase === 2 ? 4 : 3;
         const cap = this.spawnDirector.getConfig().hardMaxPopulation;
@@ -1517,66 +1882,131 @@ export class GameEngine {
           if (minion) {
             minion.isBossMinion = true;
             currentPop++;
-            this.particles.emitBurst(minion.x, 0.8, minion.z, '#2dd4bf', 6, 4, 0.9, 0.3);
+            this.particles.emitBurst(minion.x, 0.8, minion.z, '#f97316', 6, 4, 0.9, 0.3);
           }
         }
       },
       onBossPhaseChange: (boss, newPhase) => {
-        const bDef = BOSS_ROSTER[boss.bossId || 'dread_warden'];
-        this.particles.emitRing(boss.x, boss.z, 7.5, bDef.color, 0.55);
-        this.particles.emitBurst(boss.x, 1.5, boss.z, bDef.accentColor, 22, 10, 1.4, 0.5);
-        this.addShake(0.38);
-        soundSynth.playLevelUp();
-
-        // Boss sheds Crimson XP + Gold at Phase II (65%) & Phase III (30%) so the fight fuels 2-3 level-ups
-        const phaseXpTotal = Math.round(computeXpToNext(this.level) * (newPhase === 3 ? 0.95 : 0.78));
-        const orbXp = Math.max(30, Math.round(phaseXpTotal / 3));
-        for (let o = 0; o < 3; o++) {
-          this.lootPool.spawn('xp_crimson', boss.x, boss.z, orbXp, 2.4);
+        this.bossPhaseFlashTick++;
+        const isBerserk = newPhase === 3;
+        if (isBerserk) {
+          // Dramatic double shockwave + stronger shake + urgent roar for <= 10% Berserk
+          this.particles.emitRing(boss.x, boss.z, 9.5, '#ff1744', 0.65);
+          this.particles.emitRing(boss.x, boss.z, 5.5, '#fde047', 0.48);
+          this.particles.emitBurst(boss.x, 1.5, boss.z, '#ff2a3c', 32, 12.0, 1.55, 0.6);
+          this.addShake(0.68);
+          soundSynth.playBossEnrage(true);
+          this.showBanner(boss.isMiniBoss ? 'MINI-BOSS ROGUE!' : 'BOSS ROGUE!', 1.6);
+        } else {
+          // Phase 2 <= 50% ENRAGED transition
+          this.particles.emitRing(boss.x, boss.z, 8.2, '#ff2a3c', 0.58);
+          this.particles.emitBurst(boss.x, 1.4, boss.z, '#f97316', 22, 10.0, 1.35, 0.5);
+          this.addShake(0.42);
+          soundSynth.playBossEnrage(false);
+          const label = boss.isMiniBoss
+            ? boss.miniBossName || 'Tower Champion'
+            : BOSS_ROSTER[boss.bossId || 'dread_warden'].name;
+          this.showBanner(`ENRAGED! ${label.toUpperCase()}`, 1.8);
         }
-        this.lootPool.spawn('gold', boss.x, boss.z, 8, 1.8);
 
-        this.showBanner(
-          newPhase === 3
-            ? `${bDef.name.toUpperCase()} ENRAGED!`
-            : `${bDef.name.toUpperCase()} — PHASE II!`,
-          2.8
-        );
+        // Main Boss sheds Crimson XP + Gold on phase break so the fight fuels 2-3 level-ups
+        if (!boss.isMiniBoss) {
+          const phaseXpTotal = Math.round(computeXpToNext(this.level) * (isBerserk ? 0.95 : 0.78));
+          const orbXp = Math.max(30, Math.round(phaseXpTotal / 3));
+          for (let o = 0; o < 3; o++) {
+            this.lootPool.spawn('xp_crimson', boss.x, boss.z, orbXp, 2.4);
+          }
+          this.lootPool.spawn('gold', boss.x, boss.z, 8, 1.8);
+        }
+      },
+      onBossRogueEnd: () => {
+        this.emitHud();
       },
       onEnemyDash: (ex, ez, color) => {
         this.particles.emitBurst(ex, 0.8, ez, color, 6, 4.5, 0.9, 0.25);
       },
-      onEnemyAoEAttack: (ax, az, radius, dmg, color) => {
+      onEnemyAoEAttack: (ax, az, radius, dmg, color, fromBoss = false) => {
         this.particles.emitRing(ax, az, radius, color, 0.42);
         this.particles.emitBurst(ax, 0.8, az, color, 14, 8, 1.2, 0.45);
         this.addShake(0.28);
         soundSynth.playExplosion();
         if (Math.hypot(this.px - ax, this.pz - az) <= radius) {
-          this.damagePlayer(dmg);
+          this.damagePlayer(dmg, false, ax, az, !!fromBoss);
         }
       },
-      onHazardDamagePlayer: (dmg, kind) => {
-        this.damagePlayer(dmg, true);
+      onHazardDamagePlayer: (dmg, kind, fromBoss = false) => {
+        this.damagePlayer(dmg, true, undefined, undefined, !!fromBoss);
         if (kind === 'frost') {
           this.playerChillTimer = Math.max(this.playerChillTimer, 1.25);
         }
-        const hColor = kind === 'blight' ? '#84cc16' : kind === 'frost' ? '#38bdf8' : '#f97316';
+        const hColor = kind === 'blight' ? '#84cc16' : kind === 'frost' ? '#fb7185' : '#f97316';
         this.particles.emitBurst(this.px, 0.7, this.pz, hColor, 4, 3.5, 0.7, 0.25);
       },
-    });
+      },
+      this.pvx,
+      this.pvz
+    );
+
+    // Tick staggered Phase 2+ double-pulse echo slams
+    for (let i = this.pendingEchoSlams.length - 1; i >= 0; i--) {
+      const es = this.pendingEchoSlams[i];
+      es.delay -= dt;
+      if (es.delay <= 0) {
+        this.pendingEchoSlams.splice(i, 1);
+        this.particles.emitRing(es.bx, es.bz, es.radius, es.color, 0.36);
+        this.particles.emitBurst(es.bx, 0.7, es.bz, es.color, 12, 8, 1.2, 0.38);
+        soundSynth.playExplosion();
+        if (Math.hypot(this.px - es.bx, this.pz - es.bz) <= es.radius) {
+          this.damagePlayer(es.dmg, false, es.bx, es.bz, true);
+        }
+      }
+    }
 
     this.updateEnemyDotsAndCollisions(dt);
 
     // 7. Interactive Arena Props, Hazards & Loot Magnet
     this.arenaWorld.update(dt, this.elapsedSeconds, this.px, this.pz);
+    const activeMainBoss = this.enemyPool.getActiveBoss();
+    const activeMiniBoss = this.enemyPool.getActiveMiniBoss();
+    const anyBossOrMiniActive = !!activeMainBoss || !!activeMiniBoss;
+
+    // Continuous blazing overdrive sparks when Boss or Mini-Boss is Berserk (<= 10% HP)
+    const berserkUnit =
+      activeMainBoss && activeMainBoss.bossPhase === 3
+        ? activeMainBoss
+        : activeMiniBoss && activeMiniBoss.bossPhase === 3
+          ? activeMiniBoss
+          : null;
+    if (berserkUnit) {
+      this.bossBerserkSparkTimer -= dt;
+      if (this.bossBerserkSparkTimer <= 0) {
+        this.bossBerserkSparkTimer = 0.14;
+        this.particles.emitBurst(berserkUnit.x, 1.2, berserkUnit.z, '#ff2a3c', 4, 5.5, 0.95, 0.34);
+        this.particles.emitBurst(berserkUnit.x, 1.3, berserkUnit.z, '#fde047', 2, 4.5, 0.75, 0.28);
+      }
+    } else {
+      this.bossBerserkSparkTimer = 0;
+    }
+
+    const bossRageState: { phase: 1 | 2 | 3; isMainBoss: boolean; hazardReliefActive: boolean } | null =
+      activeMainBoss && (!activeMiniBoss || activeMainBoss.bossPhase >= activeMiniBoss.bossPhase)
+        ? { phase: activeMainBoss.bossPhase, isMainBoss: true, hazardReliefActive: this.hazardReliefActive }
+        : activeMiniBoss
+          ? { phase: activeMiniBoss.bossPhase, isMainBoss: false, hazardReliefActive: this.hazardReliefActive }
+          : null;
+
     this.arenaInteractives.update(
       dt,
       this.elapsedSeconds,
       this.px,
       this.pz,
       this.dashTimer > 0,
-      !!this.enemyPool.getActiveBoss(),
-      this.interactivesCallbacks
+      anyBossOrMiniActive,
+      this.interactivesCallbacks,
+      this.pvx,
+      this.pvz,
+      this.frozenSlowTimer <= 0 && this.frozenImmunityTimer <= 0,
+      bossRageState
     );
 
     this.lootPool.update(
@@ -1590,6 +2020,8 @@ export class GameEngine {
       },
       this.stats.hp < this.stats.maxHp
     );
+
+    this.updateWorldCallouts();
 
     if (
       this.phase === 'playing' &&
@@ -1739,12 +2171,20 @@ export class GameEngine {
       this.particles.emitRing(this.px, this.pz, 1.45, skinPal.glow, 0.24);
     }
 
-    // Project mouse pointer onto arena ground plane (y = 0)
+    // Move via touch virtual joystick in touch mode, or project mouse pointer onto ground plane
     let moveX = 0;
     let moveZ = 0;
     let len = 0;
 
-    if (this.pointerActive) {
+    if (this.inputMode === 'touch') {
+      this.cursorReticleGroup.visible = false;
+      const tLen = Math.hypot(this.touchMoveX, this.touchMoveZ);
+      if (tLen > 0.01) {
+        moveX = this.touchMoveX / tLen;
+        moveZ = this.touchMoveZ / tLen;
+        len = 1;
+      }
+    } else if (this.pointerActive) {
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
       if (this.raycaster.ray.intersectPlane(this.groundPlane, this.rayHit)) {
         const limitTarget = ARENA_HALF_SIZE - 0.5;
@@ -1789,22 +2229,28 @@ export class GameEngine {
         soundSynth.playDash();
         this.particles.emitBurst(this.px, 0.8, this.pz, skinPal.trailColor, 14, 7.5, 1.15, 0.36);
 
-        // Specialized per-character Dash traits
+        // Specialized per-character Dash traits + Class Dash Mutations
         const wFallback = this.weapons[0]?.id || heroDef.startingWeapon;
         if (this.heroId === 'vanguard') {
           const vc = CHARACTER_TRAIT_CONFIG.vanguard;
+          const slamRank = this.getPerkRank('brawler_ground_slam');
+          const bs = UPGRADE_DRAFT_CONFIG.perkBalance.brawlerSlam;
           this.vanguardDrTimer = Math.max(this.vanguardDrTimer, vc.postDashDrSec);
-          this.particles.emitRing(this.px, this.pz, vc.dashShockwaveRadius, skinPal.glow, 0.32);
-          const hits = this.enemyPool.grid.queryRadiusInto(this.px, this.pz, vc.dashShockwaveRadius, this.queryBufA);
+          const shockRadius = slamRank > 0 ? bs.baseRadius + (slamRank - 1) * bs.radiusStep : vc.dashShockwaveRadius;
+          const shockDmg = slamRank > 0 ? (bs.baseDamage + (slamRank - 1) * bs.damageStep) * this.stats.might : vc.dashShockwaveDamage * this.stats.might;
+          const shockKb = slamRank > 0 ? bs.knockback : vc.dashShockwaveKnockback;
+          this.particles.emitRing(this.px, this.pz, shockRadius, slamRank > 0 ? '#fbbf24' : skinPal.glow, 0.36);
+          if (slamRank > 0) this.addShake(0.22);
+          const hits = this.enemyPool.grid.queryRadiusInto(this.px, this.pz, shockRadius, this.queryBufA);
           for (let h = 0; h < hits.length; h++) {
             const target = hits[h];
             if (target.active) {
               this.applyDamageToEnemy(
                 target,
-                vc.dashShockwaveDamage * this.stats.might,
+                shockDmg,
                 this.stats.critChance,
                 this.stats.critMultiplier,
-                vc.dashShockwaveKnockback,
+                shockKb,
                 this.px,
                 this.pz,
                 wFallback
@@ -1835,10 +2281,55 @@ export class GameEngine {
             );
           }
           if (arcs > 0) soundSynth.playLightning();
+
+          const rapidRank = this.getPerkRank('shooter_rapid_burst');
+          const primaryW = this.weapons.find((x) => x.id === 'arcane_bolts') || this.weapons[0];
+          if (rapidRank > 0 && primaryW) {
+            const rEff = computeWeaponEffectiveStats(primaryW, this.stats);
+            this.spawnShooterBurst(primaryW, rEff, 2 + rapidRank);
+          }
         } else if (this.heroId === 'nightstalker') {
           const nc = CHARACTER_TRAIT_CONFIG.nightstalker;
           this.nightstalkerCritTimer = Math.max(this.nightstalkerCritTimer, nc.postDashCritDurationSec);
           this.particles.emitRing(this.px, this.pz, 2.5, skinPal.glow, 0.25);
+
+          const novaRank = this.getPerkRank('spiker_spike_nova');
+          const primaryW = this.weapons.find((x) => x.id === 'venom_needles') || this.weapons[0];
+          if (novaRank > 0 && primaryW) {
+            const sn = UPGRADE_DRAFT_CONFIG.perkBalance.spikerNova;
+            const nEff = computeWeaponEffectiveStats(primaryW, this.stats);
+            const ringCount = sn.baseSpikes + (novaRank - 1) * sn.spikesStep;
+            const ricoRank = this.getPerkRank('spiker_ricochet');
+            const speed = 20 * nc.velocityMult;
+            soundSynth.playShoot();
+            for (let k = 0; k < ringCount; k++) {
+              const a = (k / ringCount) * Math.PI * 2;
+              this.projPool.spawnProjectile({
+                kind: 'needle',
+                weaponId: primaryW.id,
+                x: this.px,
+                y: 1.0,
+                z: this.pz,
+                vx: Math.sin(a) * speed,
+                vy: 0,
+                vz: Math.cos(a) * speed,
+                damage: nEff.damage * 0.85,
+                critChance: nEff.critChance,
+                critMult: nEff.critMult,
+                knockback: nEff.knockback,
+                pierce: nEff.pierce + nc.bonusPierce,
+                homingStrength: primaryW.evolved ? 6.0 : 0,
+                target: null,
+                areaRadius: 0.72 * Math.min(1.5, nEff.area),
+                dotType: 'poison',
+                dotDps: nEff.dotDps,
+                dotDuration: nEff.dotDuration,
+                evolved: primaryW.evolved,
+                life: 1.25,
+                ricochetBouncesLeft: ricoRank,
+              });
+            }
+          }
         } else if (this.heroId === 'soulbinder') {
           const sb = CHARACTER_TRAIT_CONFIG.soulbinder;
           this.spawnSpiritWisp(1);
@@ -1861,6 +2352,16 @@ export class GameEngine {
                 sb.dashChillDurationSec
               );
             }
+          }
+
+          const rushRank = this.getPerkRank('pulser_pulse_rush');
+          const primaryW = this.weapons.find((x) => x.id === 'frost_nova') || this.weapons[0];
+          if (rushRank > 0 && primaryW) {
+            const pr = UPGRADE_DRAFT_CONFIG.perkBalance.pulserPulseRush;
+            const cutRatio = Math.min(0.85, pr.cdResetBase + (rushRank - 1) * pr.cdResetStep);
+            primaryW.cooldownTimer = Math.max(0.05, primaryW.cooldownTimer * (1 - cutRatio));
+            const pEff = computeWeaponEffectiveStats(primaryW, this.stats);
+            this.emitPulserRing(primaryW, pEff, (pr.miniRadiusBase + (rushRank - 1) * pr.miniRadiusStep) / WEAPONS.frost_nova.baseRange, 0.72, false);
           }
         }
 
@@ -1952,7 +2453,12 @@ export class GameEngine {
         (this.hasBuff('frenzy_haste') ? 1.35 : 1.0) *
         (this.hasBuff('speed_pad') ? ARENA_INTERACTIVE_CONFIG.speedPads.speedMultiplier : 1.0);
       const chillMoveMult = this.playerChillTimer > 0 ? ENEMY_BEHAVIOR_CONFIG.frostmage.chillSlowMult : 1.0;
-      const effMoveSpd = this.stats.moveSpeed * hasteMoveMult * chillMoveMult;
+      const frozenMoveMult =
+        this.frozenSlowTimer > 0 ? ARENA_INTERACTIVE_CONFIG.frozenCircles.speedMultiplier : 1.0;
+      const effMoveSpd = Math.min(
+        PLAYER_SURVIVAL_CONFIG.maxEffectiveMoveSpeed,
+        this.stats.moveSpeed * hasteMoveMult * chillMoveMult * frozenMoveMult
+      );
       const targetVx = moveX * effMoveSpd;
       const targetVz = moveZ * effMoveSpd;
       const accel = 1 - Math.exp(-18 * dt);
@@ -1977,6 +2483,17 @@ export class GameEngine {
       this.walkAnimTime += dt * 2.2;
     }
 
+    // Track movement duration to smoothly dismiss beginner onboarding hint
+    if (this.showOnboardingHint) {
+      if (speedMag > 0.6) {
+        this.onboardingMovedSec += dt;
+      }
+      if (this.onboardingMovedSec >= 6.0 || this.elapsedSeconds >= 10.0) {
+        this.showOnboardingHint = false;
+        this.emitHud();
+      }
+    }
+
     const bob = speedMag > 0.6 ? Math.abs(Math.sin(this.walkAnimTime)) * 0.14 : Math.sin(this.walkAnimTime) * 0.04;
     this.heroMesh.position.set(this.px, bob, this.pz);
     this.heroMesh.rotation.y = this.playerYaw;
@@ -1993,10 +2510,10 @@ export class GameEngine {
   }
 
   private updateCamera(dt: number): void {
-    // Smooth third-person follow with subtle velocity lead
-    const targetX = this.px + this.pvx * 0.18;
-    const targetZ = this.pz + CAM_OFFSET_Z + this.pvz * 0.14;
-    const smooth = 1 - Math.exp(-7.5 * dt);
+    // Calm, steady third-person follow (pulled back in Portrait for wide left/right arena awareness)
+    const targetX = this.px + this.pvx * 0.075;
+    const targetZ = this.pz + this.effectiveCamOffsetZ + this.pvz * 0.06;
+    const smooth = 1 - Math.exp(-5.4 * dt);
     this.camX += (targetX - this.camX) * smooth;
     this.camZ += (targetZ - this.camZ) * smooth;
 
@@ -2009,8 +2526,12 @@ export class GameEngine {
       shakeY = (Math.random() - 0.5) * mag;
     }
 
-    this.camera.position.set(this.camX + shakeX, CAM_OFFSET_Y + shakeY, this.camZ);
-    this.camera.lookAt(this.camX, 0.7, this.camZ - CAM_OFFSET_Z);
+    this.camera.position.set(this.camX + shakeX, this.effectiveCamOffsetY + shakeY, this.camZ);
+    this.camera.lookAt(
+      this.camX,
+      0.7,
+      this.camZ - this.effectiveCamOffsetZ + this.portraitLookZOffset
+    );
 
     // Move directional shadow frustum with player
     this.sunLight.position.set(this.px + 16, 28, this.pz + 14);
@@ -2071,13 +2592,15 @@ export class GameEngine {
         bScale.dmgMult
       );
       if (spawnedBoss) {
-        this.particles.emitRing(bossEvent.x, bossEvent.z, 6.5, bossEvent.definition.color, 0.8);
-        this.particles.emitBurst(bossEvent.x, 1.2, bossEvent.z, bossEvent.definition.accentColor, 20, 9, 1.4, 0.6);
+        this.resetAdaptiveBossHazards();
+        soundSynth.playBossHorn();
+        this.particles.emitRing(bossEvent.x, bossEvent.z, 8.5, '#ff2a3c', 0.85);
+        this.particles.emitBurst(bossEvent.x, 1.2, bossEvent.z, bossEvent.definition.accentColor, 24, 10, 1.5, 0.65);
         this.showBanner(
-          `BOSS APPROACHES: ${bossEvent.definition.name.toUpperCase()} (${bossEvent.definition.element.toUpperCase()})!`,
-          3.4
+          `WARNING — BOSS INCOMING: ${bossEvent.definition.name.toUpperCase()}`,
+          2.8
         );
-        this.addShake(0.45);
+        this.addShake(0.55);
       }
     }
 
@@ -2169,6 +2692,76 @@ export class GameEngine {
     if (this.glacialHealCooldown > 0) {
       this.glacialHealCooldown = Math.max(0, this.glacialHealCooldown - dt);
     }
+    if (this.shooterChainCooldown > 0) {
+      this.shooterChainCooldown = Math.max(0, this.shooterChainCooldown - dt);
+    }
+    if (this.spikerToxicPopCooldown > 0) {
+      this.spikerToxicPopCooldown = Math.max(0, this.spikerToxicPopCooldown - dt);
+    }
+    if (this.pulserShatterCooldown > 0) {
+      this.pulserShatterCooldown = Math.max(0, this.pulserShatterCooldown - dt);
+    }
+
+    // Class upgrade timed triggers (Brawler Energy Slash, Spiker Double Volley, Pulser Double Pulse)
+    const slashRank = this.getPerkRank('brawler_energy_slash');
+    if (slashRank > 0) {
+      this.brawlerSlashTimer -= dt;
+      if (this.brawlerSlashTimer <= 0) {
+        const bs = UPGRADE_DRAFT_CONFIG.perkBalance.brawlerSlash;
+        this.brawlerSlashTimer = Math.max(1.6, bs.baseCooldownSec - (slashRank - 1) * bs.cooldownStepSec);
+        const nearest = this.findNearestEnemy(this.px, this.pz, bs.baseRadius + slashRank * bs.radiusStep + 2);
+        const dirX = nearest ? nearest.x - this.px : Math.sin(this.playerYaw);
+        const dirZ = nearest ? nearest.z - this.pz : Math.cos(this.playerYaw);
+        const dLen = Math.hypot(dirX, dirZ) || 1;
+        const nx = dirX / dLen;
+        const nz = dirZ / dLen;
+        const blazeRank = this.getPerkRank('brawler_blazing_spin');
+        const mainW = this.weapons.find((x) => x.id === 'solar_glaive');
+        const isEvolved = Boolean(mainW?.evolved);
+        this.projPool.spawnSlash({
+          x: this.px,
+          z: this.pz,
+          dirX: nx,
+          dirZ: nz,
+          yaw: Math.atan2(-nz, nx),
+          maxRadius: (bs.baseRadius + (slashRank - 1) * bs.radiusStep) * this.stats.areaMultiplier,
+          duration: 0.3,
+          damage: (bs.baseDamage + (slashRank - 1) * bs.damageStep) * this.stats.might * (isEvolved ? 1.25 : 1),
+          critChance: this.stats.critChance,
+          critMult: this.stats.critMultiplier,
+          knockback: 11 * this.stats.knockbackMultiplier,
+          applyBurn: isEvolved || blazeRank > 0,
+          burnDps: (blazeRank * UPGRADE_DRAFT_CONFIG.perkBalance.brawlerBlazingSpin.burnDpsPerRank + (isEvolved ? 10 : 0)) * this.stats.dotMultiplier,
+        });
+        soundSynth.playShoot();
+      }
+    }
+
+    if (this.spikerDoubleVolleyTimer > 0) {
+      this.spikerDoubleVolleyTimer -= dt;
+      if (this.spikerDoubleVolleyTimer <= 0) {
+        const w = this.weapons.find((x) => x.id === 'venom_needles');
+        const dvRank = this.getPerkRank('spiker_double_volley');
+        if (w && dvRank > 0) {
+          const dv = UPGRADE_DRAFT_CONFIG.perkBalance.spikerDoubleVolley;
+          const eff = computeWeaponEffectiveStats(w, this.stats);
+          this.spawnVenomFan(w, eff, dv.dmgRatioBase + (dvRank - 1) * dv.dmgRatioStep);
+        }
+      }
+    }
+
+    if (this.pulserEchoPendingTimer > 0) {
+      this.pulserEchoPendingTimer -= dt;
+      if (this.pulserEchoPendingTimer <= 0) {
+        const w = this.weapons.find((x) => x.id === 'frost_nova');
+        const dpRank = this.getPerkRank('pulser_double_pulse');
+        if (w && dpRank > 0) {
+          const dp = UPGRADE_DRAFT_CONFIG.perkBalance.pulserDoublePulse;
+          const eff = computeWeaponEffectiveStats(w, this.stats);
+          this.emitPulserRing(w, eff, 0.9, dp.dmgRatioBase + (dpRank - 1) * dp.dmgRatioStep, true);
+        }
+      }
+    }
 
     const momRank = this.momentumSurgeTimer > 0 ? this.getPerkRank('momentum_surge') : 0;
     const momHasteMult =
@@ -2207,41 +2800,9 @@ export class GameEngine {
 
       switch (w.id) {
         case 'arcane_bolts': {
-          this.fillNearestTargets(this.px, this.pz, def.baseRange * 1.2, eff.count, this.arcaneTargetBuffer);
-          if (this.arcaneTargetBuffer.length === 0) {
+          const spawned = this.spawnShooterBurst(w, eff, eff.count);
+          if (!spawned) {
             w.cooldownTimer = 0.14;
-            break;
-          }
-          soundSynth.playShoot();
-          const shots = eff.count;
-          const speed = (w.evolved ? 23 : 19) * (this.heroId === 'nightstalker' ? CHARACTER_TRAIT_CONFIG.nightstalker.velocityMult : 1);
-          for (let s = 0; s < shots; s++) {
-            const target = this.arcaneTargetBuffer[s % this.arcaneTargetBuffer.length];
-            const baseAngle = Math.atan2(target.x - this.px, target.z - this.pz);
-            const spread = this.arcaneTargetBuffer.length === 1 ? (s - (shots - 1) / 2) * 0.2 : 0;
-            const a = baseAngle + spread;
-            this.projPool.spawnProjectile({
-              kind: 'bolt',
-              weaponId: w.id,
-              x: this.px,
-              y: 1.05,
-              z: this.pz,
-              vx: Math.sin(a) * speed,
-              vy: 0,
-              vz: Math.cos(a) * speed,
-              damage: eff.damage,
-              critChance: eff.critChance,
-              critMult: eff.critMult,
-              knockback: eff.knockback,
-              pierce: eff.pierce + (this.heroId === 'nightstalker' ? CHARACTER_TRAIT_CONFIG.nightstalker.bonusPierce : 0),
-              homingStrength: w.evolved ? 9.0 : 5.8,
-              target,
-              areaRadius: 0.78 * eff.area,
-              dotDps: 0,
-              dotDuration: 0,
-              evolved: w.evolved,
-              life: 1.9,
-            });
           }
           break;
         }
@@ -2373,66 +2934,33 @@ export class GameEngine {
         }
 
         case 'frost_nova': {
-          const maxRadius = def.baseRange * eff.area;
-          this.particles.emitBurst(this.px, 0.7, this.pz, w.evolved ? def.evolvedColor : '#67e8f9', 12, 7.0, 1.0, 0.4, 4);
-          soundSynth.playShoot();
-
-          // Smooth expanding wave pool (hits each enemy once per pulse as wave passes)
-          this.projPool.spawnPulse({
-            weaponId: w.id,
-            x: this.px,
-            z: this.pz,
-            maxRadius,
-            duration: 0.36,
-            damage: eff.damage,
-            critChance: eff.critChance,
-            critMult: eff.critMult,
-            knockback: eff.knockback,
-            dotDps: eff.dotDps,
-            dotDuration: eff.dotDuration,
-            evolved: w.evolved,
-          });
+          this.emitPulserRing(w, eff, eff.area, 1.0, false);
+          if (this.getPerkRank('pulser_double_pulse') > 0) {
+            this.pulserEchoPendingTimer = UPGRADE_DRAFT_CONFIG.perkBalance.pulserDoublePulse.delaySec;
+          }
+          const fzRank = this.getPerkRank('pulser_frozen_zone');
+          if (fzRank > 0) {
+            const fz = UPGRADE_DRAFT_CONFIG.perkBalance.pulserFrozenZone;
+            this.projPool.spawnHazard(
+              'frost',
+              w.id,
+              this.px,
+              this.pz,
+              def.baseRange * eff.area * fz.radiusMult,
+              fzRank * fz.dpsPerRank * this.stats.dotMultiplier,
+              fz.durationSec,
+              this.obstacles
+            );
+          }
           break;
         }
 
         case 'venom_needles': {
-          const target = this.findNearestEnemy(this.px, this.pz, def.baseRange * 1.15);
-          if (!target) {
+          const fired = this.spawnVenomFan(w, eff, 1.0);
+          if (!fired) {
             w.cooldownTimer = 0.18;
-            break;
-          }
-          soundSynth.playShoot();
-          const shots = eff.count;
-          const baseAngle = Math.atan2(target.x - this.px, target.z - this.pz);
-          for (let s = 0; s < shots; s++) {
-            const spread = (s - (shots - 1) / 2) * 0.16;
-            const a = baseAngle + spread;
-            const speed =
-              (w.evolved ? 21 : 19.5) *
-              (this.heroId === 'nightstalker' ? CHARACTER_TRAIT_CONFIG.nightstalker.velocityMult : 1);
-            this.projPool.spawnProjectile({
-              kind: 'needle',
-              weaponId: w.id,
-              x: this.px,
-              y: 1.0,
-              z: this.pz,
-              vx: Math.sin(a) * speed,
-              vy: 0,
-              vz: Math.cos(a) * speed,
-              damage: eff.damage,
-              critChance: eff.critChance,
-              critMult: eff.critMult,
-              knockback: eff.knockback,
-              pierce: eff.pierce + (this.heroId === 'nightstalker' ? CHARACTER_TRAIT_CONFIG.nightstalker.bonusPierce : 0),
-              homingStrength: w.evolved ? 6.4 : 0,
-              target: w.evolved ? target : null,
-              areaRadius: 0.72 * Math.min(1.5, eff.area),
-              dotType: 'poison',
-              dotDps: eff.dotDps,
-              dotDuration: eff.dotDuration,
-              evolved: w.evolved,
-              life: 1.45,
-            });
+          } else if (this.getPerkRank('spiker_double_volley') > 0) {
+            this.spikerDoubleVolleyTimer = UPGRADE_DRAFT_CONFIG.perkBalance.spikerDoubleVolley.delaySec;
           }
           break;
         }
@@ -2442,6 +2970,126 @@ export class GameEngine {
     if (!hasGlaive) {
       this.projPool.updateGlaives(this.glaiveSlotsBuffer, 0, 0);
     }
+  }
+
+  private spawnShooterBurst(
+    w: ActiveWeaponState,
+    eff: ReturnType<typeof computeWeaponEffectiveStats>,
+    count: number
+  ): boolean {
+    const def = WEAPONS.arcane_bolts;
+    this.fillNearestTargets(this.px, this.pz, def.baseRange * 1.2, count, this.arcaneTargetBuffer);
+    if (this.arcaneTargetBuffer.length === 0) return false;
+    soundSynth.playShoot();
+    const speed = (w.evolved ? 23 : 19) * (this.heroId === 'nightstalker' ? CHARACTER_TRAIT_CONFIG.nightstalker.velocityMult : 1);
+    const pierceBonus =
+      (this.heroId === 'nightstalker' ? CHARACTER_TRAIT_CONFIG.nightstalker.bonusPierce : 0) +
+      this.getPerkRank('shooter_piercing_bolts');
+
+    for (let s = 0; s < count; s++) {
+      const target = this.arcaneTargetBuffer[s % this.arcaneTargetBuffer.length];
+      const baseAngle = Math.atan2(target.x - this.px, target.z - this.pz);
+      const spread = this.arcaneTargetBuffer.length === 1 ? (s - (count - 1) / 2) * 0.2 : 0;
+      const a = baseAngle + spread;
+      this.projPool.spawnProjectile({
+        kind: 'bolt',
+        weaponId: w.id,
+        x: this.px,
+        y: 1.05,
+        z: this.pz,
+        vx: Math.sin(a) * speed,
+        vy: 0,
+        vz: Math.cos(a) * speed,
+        damage: eff.damage,
+        critChance: eff.critChance,
+        critMult: eff.critMult,
+        knockback: eff.knockback,
+        pierce: eff.pierce + pierceBonus,
+        homingStrength: w.evolved ? 9.0 : 5.8,
+        target,
+        areaRadius: 0.78 * eff.area,
+        dotDps: 0,
+        dotDuration: 0,
+        evolved: w.evolved,
+        life: 1.9,
+      });
+    }
+    return true;
+  }
+
+  private spawnVenomFan(
+    w: ActiveWeaponState,
+    eff: ReturnType<typeof computeWeaponEffectiveStats>,
+    damageScale: number
+  ): boolean {
+    const def = WEAPONS.venom_needles;
+    const target = this.findNearestEnemy(this.px, this.pz, def.baseRange * 1.15);
+    if (!target) return false;
+    soundSynth.playShoot();
+    const shots = eff.count;
+    const baseAngle = Math.atan2(target.x - this.px, target.z - this.pz);
+    const ricoRank = this.getPerkRank('spiker_ricochet');
+    const speed =
+      (w.evolved ? 21 : 19.5) *
+      (this.heroId === 'nightstalker' ? CHARACTER_TRAIT_CONFIG.nightstalker.velocityMult : 1);
+
+    for (let s = 0; s < shots; s++) {
+      const spread = (s - (shots - 1) / 2) * 0.16;
+      const a = baseAngle + spread;
+      this.projPool.spawnProjectile({
+        kind: 'needle',
+        weaponId: w.id,
+        x: this.px,
+        y: 1.0,
+        z: this.pz,
+        vx: Math.sin(a) * speed,
+        vy: 0,
+        vz: Math.cos(a) * speed,
+        damage: eff.damage * damageScale,
+        critChance: eff.critChance,
+        critMult: eff.critMult,
+        knockback: eff.knockback,
+        pierce: eff.pierce + (this.heroId === 'nightstalker' ? CHARACTER_TRAIT_CONFIG.nightstalker.bonusPierce : 0),
+        homingStrength: w.evolved ? 6.4 : 0,
+        target: w.evolved ? target : null,
+        areaRadius: 0.72 * Math.min(1.5, eff.area),
+        dotType: 'poison',
+        dotDps: eff.dotDps,
+        dotDuration: eff.dotDuration,
+        evolved: w.evolved,
+        life: 1.45,
+        ricochetBouncesLeft: ricoRank,
+      });
+    }
+    return true;
+  }
+
+  private emitPulserRing(
+    w: ActiveWeaponState,
+    eff: ReturnType<typeof computeWeaponEffectiveStats>,
+    areaMult: number,
+    damageScale: number,
+    isEcho: boolean
+  ): void {
+    const def = WEAPONS.frost_nova;
+    const maxRadius = def.baseRange * areaMult;
+    this.particles.emitBurst(this.px, 0.7, this.pz, w.evolved ? def.evolvedColor : '#67e8f9', isEcho ? 7 : 12, 7.0, 1.0, 0.35, 4);
+    soundSynth.playShoot();
+
+    this.projPool.spawnPulse({
+      weaponId: w.id,
+      x: this.px,
+      z: this.pz,
+      maxRadius,
+      duration: isEcho ? 0.28 : 0.36,
+      damage: eff.damage * damageScale,
+      critChance: eff.critChance,
+      critMult: eff.critMult,
+      knockback: eff.knockback,
+      dotDps: eff.dotDps,
+      dotDuration: eff.dotDuration,
+      evolved: w.evolved,
+    });
   }
 
   private updateSolarGlaives(
@@ -2461,7 +3109,14 @@ export class GameEngine {
       else this.glaiveHitCooldowns.set(eid, timer - dt);
     }
 
-    const bladeRadius = (w.evolved ? 1.25 : 0.92) * this.stats.areaMultiplier;
+    const heavyRank = this.getPerkRank('brawler_heavy_blades');
+    const heavyMult = 1 + heavyRank * UPGRADE_DRAFT_CONFIG.perkBalance.brawlerHeavyBlades.sizePerRank;
+    const blazeRank = this.getPerkRank('brawler_blazing_spin');
+    const blazeDps =
+      blazeRank > 0
+        ? blazeRank * UPGRADE_DRAFT_CONFIG.perkBalance.brawlerBlazingSpin.burnDpsPerRank * this.stats.dotMultiplier
+        : 0;
+    const bladeRadius = (w.evolved ? 1.25 : 0.92) * this.stats.areaMultiplier * heavyMult;
 
     for (let i = 0; i < count; i++) {
       const a = this.glaiveAngle + (i / count) * Math.PI * 2;
@@ -2470,7 +3125,7 @@ export class GameEngine {
       const slot = this.glaiveSlotsBuffer[i];
       slot.x = gx;
       slot.z = gz;
-      slot.evolved = w.evolved;
+      slot.evolved = w.evolved || blazeRank > 0;
       slot.scale = bladeRadius;
 
       const hits = this.enemyPool.grid.queryRadiusInto(gx, gz, bladeRadius, this.queryBufA);
@@ -2487,8 +3142,8 @@ export class GameEngine {
           this.px,
           this.pz,
           w.id,
-          w.evolved ? 'burn' : undefined,
-          eff.dotDps,
+          w.evolved || blazeRank > 0 ? 'burn' : undefined,
+          Math.max(eff.dotDps, blazeDps),
           eff.dotDuration
         );
       }
@@ -2596,10 +3251,25 @@ export class GameEngine {
           p.vx += nx * 18 * dt;
           p.vz += nz * 18 * dt;
         } else if (dSq < obs.radius * obs.radius * 0.75) {
-          hitObstacle = true;
-          this.particles.emitBurst(p.x, p.y, p.z, p.kind === 'needle' ? '#4ade80' : '#38bdf8', 4, 4, 0.7, 0.2);
-          p.active = false;
-          break;
+          if (p.ricochetBouncesLeft && p.ricochetBouncesLeft > 0) {
+            p.ricochetBouncesLeft--;
+            const d = Math.sqrt(dSq) || 1;
+            const nx = ox / d;
+            const nz = oz / d;
+            const dot = p.vx * nx + p.vz * nz;
+            if (dot < 0) {
+              p.vx -= 2 * dot * nx;
+              p.vz -= 2 * dot * nz;
+            }
+            p.x = obs.x + nx * (obs.radius * 0.92);
+            p.z = obs.z + nz * (obs.radius * 0.92);
+            this.particles.emitBurst(p.x, p.y, p.z, '#a3e635', 3, 4, 0.7, 0.18);
+          } else {
+            hitObstacle = true;
+            this.particles.emitBurst(p.x, p.y, p.z, p.kind === 'needle' ? '#4ade80' : '#38bdf8', 4, 4, 0.7, 0.2);
+            p.active = false;
+            break;
+          }
         }
       }
       if (hitObstacle) continue;
@@ -2609,6 +3279,7 @@ export class GameEngine {
 
       // Hit check via Spatial Hash
       const hits = this.enemyPool.grid.queryRadiusInto(p.x, p.z, p.areaRadius, this.queryBufA);
+      const splitRank = !p.isSplitChild && p.kind === 'bolt' ? this.getPerkRank('shooter_split_shots') : 0;
       for (let h = 0; h < hits.length; h++) {
         const e = hits[h];
         if (!e.active || p.hitIds.has(e.id)) continue;
@@ -2626,6 +3297,55 @@ export class GameEngine {
           p.dotDps,
           p.dotDuration
         );
+
+        // Class Upgrade: Shooter Split Shots spawns 2 smaller seeking mini bolts on primary hit
+        if (splitRank > 0) {
+          const sp = UPGRADE_DRAFT_CONFIG.perkBalance.shooterSplit;
+          const splitRatio = sp.dmgRatioBase + (splitRank - 1) * sp.dmgRatioStep;
+          const baseAng = Math.atan2(p.vx, p.vz);
+          const nextTarget = this.findNearestEnemy(p.x, p.z, 12, p.hitIds);
+          for (let b = 0; b < sp.boltsPerHit; b++) {
+            const ang = baseAng + (b === 0 ? -0.55 : 0.55);
+            this.projPool.spawnProjectile({
+              kind: 'bolt',
+              weaponId: p.weaponId,
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              vx: Math.sin(ang) * 19,
+              vy: 0,
+              vz: Math.cos(ang) * 19,
+              damage: p.damage * splitRatio,
+              critChance: p.critChance,
+              critMult: p.critMult,
+              knockback: p.knockback * 0.4,
+              pierce: 1,
+              homingStrength: 9.5,
+              target: nextTarget,
+              areaRadius: 0.65,
+              dotDps: 0,
+              dotDuration: 0,
+              evolved: p.evolved,
+              life: 0.9,
+              isSplitChild: true,
+            });
+          }
+        }
+
+        // Class Upgrade: Spiker Ricochet steers toward next enemy cleanly
+        if (p.ricochetBouncesLeft && p.ricochetBouncesLeft > 0 && p.pierce > 1) {
+          const nextTarget = this.findNearestEnemy(p.x, p.z, 11, p.hitIds);
+          if (nextTarget) {
+            p.ricochetBouncesLeft--;
+            const spd = Math.hypot(p.vx, p.vz) || 19;
+            const rx = nextTarget.x - p.x;
+            const rz = nextTarget.z - p.z;
+            const rLen = Math.hypot(rx, rz) || 1;
+            p.vx = (rx / rLen) * spd;
+            p.vz = (rz / rLen) * spd;
+          }
+        }
+
         p.pierce--;
         if (p.pierce <= 0) {
           p.active = false;
@@ -2670,13 +3390,53 @@ export class GameEngine {
         if (pulse.evolved && pulse.shatterKills > 0 && this.glacialHealCooldown <= 0) {
           const healAmt = Math.min(COMBAT_BALANCE_CAPS.glacialHealPerPulseCap, pulse.shatterKills * 2);
           this.glacialHealCooldown = COMBAT_BALANCE_CAPS.glacialHealCooldownSec;
-          this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + healAmt);
-          this.floatingText.spawn(`+${healAmt}`, this.px, 2.3, this.pz, 'heal');
+          this.applyMeaningfulHeal(healAmt, true);
         }
       }
     }
 
-    // Ground Hazard Zones (Magma / Poison Clouds)
+    // Update Brawler Wide Energy Slash Waves
+    const slashes = this.projPool.slashes;
+    for (let i = 0; i < slashes.length; i++) {
+      const sw = slashes[i];
+      if (!sw.active) continue;
+      sw.age += dt;
+      const t = Math.min(1, sw.age / sw.duration);
+      sw.currentRadius = 1.2 + (sw.maxRadius - 1.2) * (1 - Math.pow(1 - t, 2));
+
+      const hits = this.enemyPool.grid.queryRadiusInto(sw.x, sw.z, sw.currentRadius + 0.6, this.queryBufA);
+      this.arenaInteractives.hitAtPoint(sw.x + sw.dirX * sw.currentRadius * 0.7, sw.z + sw.dirZ * sw.currentRadius * 0.7, 2.0, this.interactivesCallbacks);
+      for (let h = 0; h < hits.length; h++) {
+        const e = hits[h];
+        if (!e.active || sw.hitIds.has(e.id)) continue;
+        const edx = e.x - sw.x;
+        const edz = e.z - sw.z;
+        const dist = Math.hypot(edx, edz) || 0.001;
+        if (dist > sw.currentRadius + e.radius) continue;
+        // Forward ~105° crescent cone dot test
+        const dotFwd = (edx / dist) * sw.dirX + (edz / dist) * sw.dirZ;
+        if (dotFwd < 0.42) continue;
+        sw.hitIds.add(e.id);
+        this.applyDamageToEnemy(
+          e,
+          sw.damage,
+          sw.critChance,
+          sw.critMult,
+          sw.knockback,
+          sw.x,
+          sw.z,
+          'solar_glaive',
+          sw.applyBurn ? 'burn' : undefined,
+          sw.burnDps,
+          2.6
+        );
+      }
+      if (sw.age >= sw.duration) {
+        sw.active = false;
+      }
+    }
+
+    // Ground Hazard Zones (Magma / Poison / Frozen Zones)
     const hazards = this.projPool.hazards;
     for (let i = 0; i < hazards.length; i++) {
       const h = hazards[i];
@@ -2693,7 +3453,12 @@ export class GameEngine {
         for (let k = 0; k < enemiesInZone.length; k++) {
           const e = enemiesInZone[k];
           if (!e.active) continue;
-          this.applyDirectDotDamage(e, h.dps * STATUS_CONFIG.tickIntervalSec, h.kind === 'magma' ? 'burn' : 'poison', h.weaponId);
+          if (h.kind === 'frost') {
+            e.chillTimer = Math.max(e.chillTimer, 1.4);
+            this.applyDirectDotDamage(e, h.dps * STATUS_CONFIG.tickIntervalSec, 'shock', h.weaponId);
+          } else {
+            this.applyDirectDotDamage(e, h.dps * STATUS_CONFIG.tickIntervalSec, h.kind === 'magma' ? 'burn' : 'poison', h.weaponId);
+          }
         }
       }
     }
@@ -2722,6 +3487,10 @@ export class GameEngine {
       const vc = CHARACTER_TRAIT_CONFIG.vanguard;
       if (Math.hypot(e.x - this.px, e.z - this.pz) <= vc.closeRangeRadius) {
         adjustedBaseDamage *= vc.closeRangeDamageMult;
+      }
+      const heavyRank = this.getPerkRank('brawler_heavy_blades');
+      if (heavyRank > 0 && (e.isElite || e.isBoss)) {
+        adjustedBaseDamage *= 1 + heavyRank * UPGRADE_DRAFT_CONFIG.perkBalance.brawlerHeavyBlades.bossDmgPerRank;
       }
     }
 
@@ -2809,6 +3578,25 @@ export class GameEngine {
       this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + rb.vampiricFangHealFlat);
     }
 
+    // Class Upgrade: Shooter Chain Spark (Crits jump lightning to 1-2 nearby enemies)
+    const sparkRank = hit.isCrit ? this.getPerkRank('shooter_chain_spark') : 0;
+    if (sparkRank > 0 && this.shooterChainCooldown <= 0) {
+      const cs = UPGRADE_DRAFT_CONFIG.perkBalance.shooterChainSpark;
+      this.shooterChainCooldown = cs.cooldownSec;
+      const jumps = sparkRank >= 3 ? 2 : 1;
+      const sparkDmg = (cs.baseDamage + (sparkRank - 1) * cs.damageStep) * this.stats.might;
+      const near = this.enemyPool.grid.queryRadiusInto(e.x, e.z, cs.range, this.queryBufB);
+      let hitCount = 0;
+      for (let k = 0; k < near.length && hitCount < jumps; k++) {
+        const other = near[k];
+        if (!other.active || other.id === e.id) continue;
+        hitCount++;
+        this.particles.emitLightning(e.x, 1.0, e.z, other.x, 1.0, other.z, '#c084fc');
+        this.applyDirectDotDamage(other, sparkDmg, 'shock', weaponId);
+      }
+      if (hitCount > 0) soundSynth.playLightning();
+    }
+
     if (e.hp <= 0) {
       this.killEnemy(e, weaponId);
       return true;
@@ -2880,6 +3668,41 @@ export class GameEngine {
       }
     }
 
+    // Class Upgrade: Spiker Toxic Pop (Poisoned enemies burst into capped poison cloud)
+    const popRank = this.getPerkRank('spiker_toxic_pop');
+    if (popRank > 0 && e.poisonTimer > 0 && this.spikerToxicPopCooldown <= 0) {
+      const tp = UPGRADE_DRAFT_CONFIG.perkBalance.spikerToxicPop;
+      this.spikerToxicPopCooldown = tp.cooldownSec;
+      this.projPool.spawnHazard(
+        'poison',
+        'venom_needles',
+        ex,
+        ez,
+        tp.radiusBase + (popRank - 1) * tp.radiusStep,
+        popRank * tp.dpsPerRank * this.stats.dotMultiplier,
+        tp.durationSec,
+        this.obstacles
+      );
+    }
+
+    // Class Upgrade: Pulser Shatter Blast (Slowed enemies explode in icy burst on death)
+    const shatterRank = this.getPerkRank('pulser_shatter_blast');
+    if (shatterRank > 0 && e.chillTimer > 0 && this.pulserShatterCooldown <= 0) {
+      const sb = UPGRADE_DRAFT_CONFIG.perkBalance.pulserShatterBlast;
+      this.pulserShatterCooldown = sb.cooldownSec;
+      this.particles.emitRing(ex, ez, sb.radius, '#67e8f9', 0.34);
+      this.particles.emitBurst(ex, 0.9, ez, '#bae6fd', 10, 7.0, 1.0, 0.34);
+      const nearIce = this.enemyPool.grid.queryRadiusInto(ex, ez, sb.radius, this.queryBufB);
+      const blastDmg = (sb.baseDamage + (shatterRank - 1) * sb.damageStep) * this.stats.might;
+      for (let i = 0; i < nearIce.length; i++) {
+        const sub = nearIce[i];
+        if (sub.active && sub !== e) {
+          this.applyDirectDotDamage(sub, blastDmg, 'shock', killerWeapon || 'frost_nova');
+          sub.chillTimer = Math.max(sub.chillTimer, 1.8);
+        }
+      }
+    }
+
     // Perk: Volatile Ignition (Burning enemies explode on death)
     const viRank = this.getPerkRank('volatile_ignition');
     if (viRank > 0 && e.burnTimer > 0 && this.volatileIgnitionCooldown <= 0 && this.weapons.length > 0) {
@@ -2931,8 +3754,7 @@ export class GameEngine {
         this.spawnSpiritWisp(sb.wispsPerTrigger);
       }
       if ((e.isElite || e.isBoss) && this.stats.hp < this.stats.maxHp) {
-        this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + sb.eliteKillHeal);
-        this.floatingText.spawn(`+${sb.eliteKillHeal} Soul`, this.px, 2.35, this.pz, 'heal');
+        this.applyMeaningfulHeal(sb.eliteKillHeal, true);
       }
     }
 
@@ -2941,8 +3763,7 @@ export class GameEngine {
       const rb = LOOT_ECONOMY_CONFIG.relicBalance;
       this.nextBloodChaliceKills = this.kills + rb.bloodChaliceKills;
       const heal = Math.max(4, Math.round(this.stats.maxHp * rb.bloodChaliceHealRatio));
-      this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + heal);
-      this.floatingText.spawn(`+${heal} Chalice`, this.px, 2.5, this.pz, 'heal');
+      this.applyMeaningfulHeal(heal, true);
     }
 
     // Clean up boss projectiles/hazards/minions & restore normal pacing smoothly
@@ -2953,6 +3774,10 @@ export class GameEngine {
       this.enemyPool.cleanupBossArtifacts((mx, mz) => {
         this.particles.emitBurst(mx, 0.8, mz, bDef.color, 7, 4.5, 0.9, 0.35);
       });
+      this.arenaInteractives.resetBossSurge();
+      this.resetAdaptiveBossHazards();
+      this.bossBerserkSparkTimer = 0;
+      this.pendingEchoSlams.length = 0;
       this.spawnDirector.triggerBreathingPeriod(BOSS_SCHEDULE_CONFIG.postBossBreathingDurationSec);
 
       for (let c = 0; c < bDef.rewards.chests; c++) {
@@ -2964,16 +3789,53 @@ export class GameEngine {
         this.lootPool.spawn('shard', ex, ez, perPack);
       }
       this.lootPool.spawn('gold', ex, ez, 24, 1.5);
-      const scaledBossXp = Math.round(
-        bDef.rewards.xpBurst * (1 + Math.max(0, this.bossKillCount - 1) * XP_PROGRESSION_CONFIG.bossXpScalePerEncounter)
+      const targetBossXp = Math.max(
+        XP_PROGRESSION_CONFIG.bossXpMinFloor,
+        Math.round(computeXpToNext(this.level) * XP_PROGRESSION_CONFIG.bossXpRatioOfLevel)
       );
       const clusterCount = XP_PROGRESSION_CONFIG.bossClusterOrbCount;
-      const perOrbXp = Math.max(25, Math.round(scaledBossXp / clusterCount));
+      const perOrbXp = Math.max(25, Math.round(targetBossXp / clusterCount));
       for (let o = 0; o < clusterCount; o++) {
         this.lootPool.spawn('xp_crimson', ex, ez, perOrbXp, 2.6);
       }
-      this.addShake(0.5);
-      this.showBanner(`${bDef.name.toUpperCase()} VANQUISHED! COLLECT REWARDS!`, 3.2);
+      if (this.stats.hp / Math.max(1, this.stats.maxHp) < 0.85) {
+        this.lootPool.spawn('heal', ex, ez, 1, 1.5);
+      }
+      soundSynth.playExplosion();
+      this.particles.emitRing(ex, ez, 9.5, '#fbbf24', 0.65);
+      this.addShake(0.55);
+      this.showBanner(`BOSS DEFEATED! ${bDef.name.toUpperCase()}`, 2.2);
+    } else if (e.isMiniBoss) {
+      this.miniBossKillCount++;
+      this.enemyPool.cleanupBossArtifacts((mx, mz) => {
+        this.particles.emitBurst(mx, 0.8, mz, '#f97316', 6, 4.2, 0.85, 0.3);
+      });
+      this.arenaInteractives.resetBossSurge();
+      this.resetAdaptiveBossHazards();
+      this.bossBerserkSparkTimer = 0;
+      this.pendingEchoSlams.length = 0;
+      const mbRew = ARENA_INTERACTIVE_CONFIG.towers.miniBossRewards;
+      const totalXp = Math.max(
+        XP_PROGRESSION_CONFIG.miniBossXpMinFloor,
+        Math.round(computeXpToNext(this.level) * XP_PROGRESSION_CONFIG.miniBossXpRatioOfLevel)
+      );
+      const perOrbXp = Math.max(15, Math.round(totalXp / mbRew.xpOrbCount));
+      for (let o = 0; o < mbRew.xpOrbCount; o++) {
+        this.lootPool.spawn('xp_crimson', ex, ez, perOrbXp, 2.2);
+      }
+      this.lootPool.spawnChest(mbRew.chestTier, ex, ez);
+      for (let s = 0; s < mbRew.shardPacks; s++) {
+        this.lootPool.spawn('shard', ex, ez, mbRew.shardsPerPack);
+      }
+      this.lootPool.spawn('gold', ex, ez, mbRew.coinCount, 1.4);
+      if (this.stats.hp / Math.max(1, this.stats.maxHp) < mbRew.medkitHpThreshold) {
+        this.lootPool.spawn('heal', ex, ez, 1, 1.3);
+      }
+      soundSynth.playExplosion();
+      this.particles.emitRing(ex, ez, 7.2, '#f97316', 0.55);
+      this.particles.emitBurst(ex, 1.2, ez, '#fbbf24', 22, 9, 1.3, 0.5);
+      this.addShake(0.4);
+      this.showBanner('MINI-BOSS DEFEATED!', 2.4);
     } else if (e.isElite) {
       const threatScaledXp = Math.round(
         e.xpValue * (1 + (this.elapsedSeconds / 60) * XP_PROGRESSION_CONFIG.eliteXpScalePerMinute)
@@ -2982,7 +3844,18 @@ export class GameEngine {
       this.lootPool.spawn('shard', ex, ez, LOOT_ECONOMY_CONFIG.soulShards.eliteDrop);
       this.lootPool.spawn('gold', ex, ez, LOOT_ECONOMY_CONFIG.gold.eliteCoinAmount);
 
-      const pu = LOOT_ECONOMY_CONFIG.potionsAndBuffs.powerUpOrbs;
+      const pb = LOOT_ECONOMY_CONFIG.potionsAndBuffs;
+      const pu = pb.powerUpOrbs;
+      const pityMult =
+        this.stats.hp / Math.max(1, this.stats.maxHp) < pb.clutchPityHpThreshold
+          ? pb.clutchPityDropMult
+          : 1.0;
+
+      // Elite Medkit drop roll (independent, capped cleanly by LootPool.maxActiveMedkits)
+      if (Math.random() < Math.min(0.75, pb.potionDropChanceElite * pityMult)) {
+        this.lootPool.spawn('heal', ex, ez, 1, 0.9);
+      }
+
       const eRoll = Math.random();
       if (eRoll < XP_PROGRESSION_CONFIG.vacuumDrops.eliteKillChance) {
         this.lootPool.spawn('magnet', ex, ez, 1);
@@ -3013,12 +3886,22 @@ export class GameEngine {
       }
     } else {
       const xpType = XP_PROGRESSION_CONFIG.enemyDropTier[e.archetype];
-      this.lootPool.spawn(xpType, ex, ez, e.xpValue);
+      const normalXpMult = Math.min(
+        XP_PROGRESSION_CONFIG.normalXpMaxMult,
+        1 + (this.elapsedSeconds / 60) * XP_PROGRESSION_CONFIG.normalXpScalePerMinute
+      );
+      const scaledNormalXp = Math.max(1, Math.round(e.xpValue * normalXpMult));
+      this.lootPool.spawn(xpType, ex, ez, scaledNormalXp);
 
-      // Unified rare drop table (Potions, Vacuum, Power-Up Orbs, and Gold-capped coins)
-      // Anti-farming: basic mobs NEVER drop Soul Shards.
+      // Unified rare drop table (Medkits, Vacuum, Power-Up Orbs, and Gold-capped coins)
+      // Anti-farming: basic mobs NEVER drop Gems.
       const goldCfg = LOOT_ECONOMY_CONFIG.gold;
-      const pu = LOOT_ECONOMY_CONFIG.potionsAndBuffs.powerUpOrbs;
+      const pb = LOOT_ECONOMY_CONFIG.potionsAndBuffs;
+      const pityMult =
+        this.stats.hp / Math.max(1, this.stats.maxHp) < pb.clutchPityHpThreshold
+          ? pb.clutchPityDropMult
+          : 1.0;
+      const normalMedChance = pb.potionDropChanceNormal * pityMult;
       const rushActive = this.hasBuff('gold_rush');
       const coinCap = rushActive
         ? goldCfg.passiveCoinsPerMinuteCap * goldCfg.goldRushDropMult
@@ -3027,15 +3910,15 @@ export class GameEngine {
       const roll = Math.random();
       if (roll < XP_PROGRESSION_CONFIG.vacuumDrops.normalKillChance) {
         this.lootPool.spawn('magnet', ex, ez, 1);
-      } else if (roll < XP_PROGRESSION_CONFIG.vacuumDrops.normalKillChance + LOOT_ECONOMY_CONFIG.potionsAndBuffs.potionDropChanceNormal) {
+      } else if (roll < XP_PROGRESSION_CONFIG.vacuumDrops.normalKillChance + normalMedChance) {
         this.lootPool.spawn('heal', ex, ez, 1);
-      } else if (roll < 0.038) {
+      } else if (roll < 0.045) {
         this.lootPool.spawn('buff_overdrive', ex, ez, 1);
-      } else if (roll < 0.043) {
+      } else if (roll < 0.05) {
         this.lootPool.spawn('buff_aegis', ex, ez, 1);
-      } else if (roll < 0.049) {
+      } else if (roll < 0.056) {
         this.lootPool.spawn('buff_gold_rush', ex, ez, 1);
-      } else if (roll < 0.049 + LOOT_ECONOMY_CONFIG.chests.normalRareChestChance * (this.hasRelic('gilded_compass') ? 1.5 : 1)) {
+      } else if (roll < 0.056 + LOOT_ECONOMY_CONFIG.chests.normalRareChestChance * (this.hasRelic('gilded_compass') ? 1.5 : 1)) {
         this.lootPool.spawnChest('common', ex, ez);
       } else if (this.passiveGoldThisMinute < coinCap) {
         const isHighTier = e.archetype === 'golem' || e.archetype === 'pyromancer';
@@ -3048,7 +3931,6 @@ export class GameEngine {
           this.lootPool.spawn('gold', ex, ez, amt);
         }
       }
-      void pu;
     }
   }
 
@@ -3078,7 +3960,8 @@ export class GameEngine {
         }
       }
 
-      // Player contact damage (Vanguard reduces contact damage by 12%)
+      // Player contact damage (skip while Boss is mid-jump high in the air; Boss/Mini-Boss hits pierce shields)
+      if (e.bossJumpY > 1.5) continue;
       const dx = this.px - e.x;
       const dz = this.pz - e.z;
       const hitDist = e.radius + 0.52;
@@ -3087,7 +3970,7 @@ export class GameEngine {
           this.heroId === 'vanguard'
             ? e.contactDamage * (1 - CHARACTER_TRAIT_CONFIG.vanguard.contactDamageReduction)
             : e.contactDamage;
-        this.damagePlayer(contactDmg);
+        this.damagePlayer(contactDmg, false, e.x, e.z, !!(e.isBoss || e.isMiniBoss));
       }
     }
 
@@ -3103,34 +3986,60 @@ export class GameEngine {
         this.enemyPool.deactivateProjectile(i);
         if (ep.chillsPlayer) {
           this.playerChillTimer = Math.max(this.playerChillTimer, ENEMY_BEHAVIOR_CONFIG.frostmage.chillDurationSec);
-          this.particles.emitBurst(this.px, 1.0, this.pz, '#38bdf8', 7, 5, 0.9, 0.3);
+          this.particles.emitBurst(this.px, 1.0, this.pz, '#fb7185', 7, 5, 0.9, 0.3);
         }
-        this.damagePlayer(ep.damage);
+        this.damagePlayer(ep.damage, false, ep.x, ep.z, !!(ep.fromBoss || ep.kind === 'boss_orb'));
       }
     }
   }
 
-  private damagePlayer(rawAmount: number, isDotTick = false): void {
+  private damagePlayer(
+    rawAmount: number,
+    isDotTick = false,
+    sourceX?: number,
+    sourceZ?: number,
+    ignoreShield = false
+  ): void {
     if (this.phase !== 'playing') return;
     if (isDotTick ? this.dashTimer > 0 : this.invulnTimer > 0) return;
 
-    // Relic: Obsidian Ward completely blocks 1 hit every 18s
-    if (!isDotTick && this.hasRelic('obsidian_ward') && this.obsidianWardTimer <= 0) {
-      const cdMult = this.hasRelic('echo_hourglass')
-        ? LOOT_ECONOMY_CONFIG.relicBalance.echoHourglassCdMult
-        : 1.0;
-      this.obsidianWardTimer = LOOT_ECONOMY_CONFIG.relicBalance.obsidianWardCooldownSec * cdMult;
-      this.invulnTimer = 0.5;
-      this.particles.emitRing(this.px, this.pz, 4.2, '#a855f7', 0.35);
-      this.floatingText.spawn('WARD ABSORBED!', this.px, 2.4, this.pz, 'shock');
+    const hasShieldCharges = this.hitShieldCharges > 0;
+    const hasAutoShield = this.hasRelic('obsidian_ward') && this.obsidianWardTimer <= 0;
+    const hasBuffShield = this.hasBuff('aegis') || this.aegisShieldTimer > 0;
+
+    // Regular hits get blocked by Shield Tower charges or Auto Shield; Boss & Mini-Boss attacks pierce all shields
+    if (!isDotTick && !ignoreShield && hasShieldCharges) {
+      this.hitShieldCharges--;
+      this.invulnTimer = PLAYER_SURVIVAL_CONFIG.hurtInvulnSec;
+      this.particles.emitRing(this.px, this.pz, 4.4, '#22d3ee', 0.35);
+      this.particles.emitBurst(this.px, 1.1, this.pz, '#67e8f9', 10, 6, 0.95, 0.3);
+      this.floatingText.spawn('SHIELD BLOCK!', this.px, 2.45, this.pz, 'shock');
+      soundSynth.playDash();
       this.emitHud();
       return;
     }
 
-    const aegisPerkMult = this.aegisShieldTimer > 0 ? 1 - UPGRADE_DRAFT_CONFIG.perkBalance.aegisWard.drBonus : 1;
-    const aegisOrbMult = this.hasBuff('aegis')
-      ? 1 - LOOT_ECONOMY_CONFIG.potionsAndBuffs.powerUpOrbs.aegis.damageReduction
-      : 1;
+    // Relic: Obsidian Ward completely blocks 1 regular hit every 18s
+    if (!isDotTick && !ignoreShield && hasAutoShield) {
+      const cdMult = this.hasRelic('echo_hourglass')
+        ? LOOT_ECONOMY_CONFIG.relicBalance.echoHourglassCdMult
+        : 1.0;
+      this.obsidianWardTimer = LOOT_ECONOMY_CONFIG.relicBalance.obsidianWardCooldownSec * cdMult;
+      this.invulnTimer = PLAYER_SURVIVAL_CONFIG.hurtInvulnSec;
+      this.particles.emitRing(this.px, this.pz, 4.2, '#a855f7', 0.35);
+      this.floatingText.spawn('SHIELD BLOCK!', this.px, 2.4, this.pz, 'shock');
+      this.emitHud();
+      return;
+    }
+
+    const aegisPerkMult =
+      !ignoreShield && this.aegisShieldTimer > 0
+        ? 1 - UPGRADE_DRAFT_CONFIG.perkBalance.aegisWard.drBonus
+        : 1;
+    const aegisOrbMult =
+      !ignoreShield && this.hasBuff('aegis')
+        ? 1 - LOOT_ECONOMY_CONFIG.potionsAndBuffs.powerUpOrbs.aegis.damageReduction
+        : 1;
     const vanguardDrMult =
       this.heroId === 'vanguard' && this.vanguardDrTimer > 0
         ? 1 - CHARACTER_TRAIT_CONFIG.vanguard.postDashDrBonus
@@ -3142,13 +4051,31 @@ export class GameEngine {
       vanguardDrMult;
     const mitigated = Math.max(isDotTick ? 1 : 2, Math.round(rawMitigated));
     this.stats.hp = Math.max(0, this.stats.hp - mitigated);
-    if (!isDotTick) {
-      this.invulnTimer = 0.42;
+    if (mitigated > 0) {
       this.damageVignetteTick++;
-      this.addShake(0.35);
+    }
+    if (!isDotTick) {
+      this.invulnTimer = PLAYER_SURVIVAL_CONFIG.hurtInvulnSec;
+      this.addShake(ignoreShield ? 0.52 : 0.4);
+      this.particles.emitBurst(this.px, 1.0, this.pz, ignoreShield ? '#ff2a3c' : '#f43f5e', 8, 6, 0.9, 0.28);
+      if (sourceX !== undefined && sourceZ !== undefined) {
+        const kx = this.px - sourceX;
+        const kz = this.pz - sourceZ;
+        const kLen = Math.hypot(kx, kz);
+        if (kLen > 0.01) {
+          const kbResist = HEROES[this.heroId].bonuses.knockbackResist;
+          const kbSpd = PLAYER_SURVIVAL_CONFIG.hurtKnockbackSpeed * (1 - Math.min(0.6, kbResist));
+          this.pvx += (kx / kLen) * kbSpd;
+          this.pvz += (kz / kLen) * kbSpd;
+        }
+      }
       soundSynth.playPlayerHurt();
     }
-    this.floatingText.spawn(`-${mitigated}`, this.px, 2.2, this.pz, 'burn');
+    if (ignoreShield && (hasShieldCharges || hasAutoShield || hasBuffShield) && this.pierceTextCooldown <= 0) {
+      this.pierceTextCooldown = 0.48;
+      this.floatingText.spawn('SHIELD PIERCED!', this.px, 2.72, this.pz, 'pierce');
+    }
+    this.floatingText.spawn(`-${mitigated}`, this.px, 2.2, this.pz, ignoreShield ? 'pierce' : 'burn');
 
     if (this.stats.hp > 0) {
       // Defense Perk: Thorns Counter-Pulse
@@ -3187,9 +4114,9 @@ export class GameEngine {
         this.aegisWardCooldown = aw.cooldownSec;
         this.aegisShieldTimer = aw.drDurationSec;
         const healAmt = Math.round(this.stats.maxHp * aw.healRatioPerRank * aegisRank);
-        this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + healAmt);
+        this.applyMeaningfulHeal(healAmt, false);
         this.particles.emitRing(this.px, this.pz, 6.2, '#34d399', 0.45);
-        this.floatingText.spawn(`+${healAmt} AEGIS!`, this.px, 2.7, this.pz, 'heal');
+        this.floatingText.spawn(`+${healAmt} HP SHIELD!`, this.px, 2.7, this.pz, 'heal');
       }
     }
 
@@ -3200,7 +4127,7 @@ export class GameEngine {
         this.invulnTimer = 2.0;
         this.particles.emitRing(this.px, this.pz, 10, '#fbbf24', 0.6);
         this.particles.emitBurst(this.px, 1.0, this.pz, '#fde047', 26, 10, 1.3, 0.55);
-        this.showBanner('PHOENIX CORE TRIGGERED! SECOND WIND!', 3.0);
+        this.showBanner('REVIVED! SECOND CHANCE!', 3.0);
         // Push nearby enemies away
         const nearby = this.enemyPool.grid.queryRadiusInto(this.px, this.pz, 10, this.queryBufA);
         for (const e of nearby) {
@@ -3237,13 +4164,13 @@ export class GameEngine {
       case 'gold': {
         const gain = this.grantGold(value);
         this.goldOrbsCollected++;
-        this.floatingText.spawn(`+${gain} Gold`, lx, 1.8, lz, 'crit');
+        this.floatingText.spawn(`+${gain} Coins`, lx, 1.8, lz, 'crit');
         soundSynth.playXp(8);
         break;
       }
       case 'shard': {
         const gain = this.grantSoulShards(value);
-        this.floatingText.spawn(`+${gain} Shard`, lx, 1.85, lz, 'shock');
+        this.floatingText.spawn(`+${gain} Gem`, lx, 1.85, lz, 'shock');
         soundSynth.playXp(11);
         break;
       }
@@ -3252,8 +4179,10 @@ export class GameEngine {
           15,
           Math.round(this.stats.maxHp * LOOT_ECONOMY_CONFIG.potionsAndBuffs.potionHealMaxHpRatio)
         );
-        this.stats.hp = Math.min(this.stats.maxHp, this.stats.hp + heal);
-        this.floatingText.spawn(`+${heal} HP`, this.px, 2.2, this.pz, 'heal');
+        const healed = this.applyMeaningfulHeal(heal, false);
+        this.particles.emitRing(this.px, this.pz, 3.6, '#22c55e', 0.4);
+        this.particles.emitBurst(this.px, 1.0, this.pz, '#4ade80', 12, 6, 1.0, 0.35);
+        this.floatingText.spawn(`+${healed > 0 ? healed : heal} HP`, this.px, 2.2, this.pz, 'heal');
         soundSynth.playXp(6);
         break;
       }
@@ -3263,8 +4192,11 @@ export class GameEngine {
           this.vacuumActiveTimer,
           XP_PROGRESSION_CONFIG.magnetPhysics.vacuumDurationBannerSec
         );
-        this.particles.emitRing(this.px, this.pz, 7.5, '#22d3ee', 0.45);
-        this.showBanner('AETHER MAGNET — VACUUMING ALL XP!', 2.0);
+        this.particles.emitRing(this.px, this.pz, 12.5, '#22d3ee', 0.55);
+        this.particles.emitRing(this.px, this.pz, 6.5, '#cffafe', 0.35);
+        this.particles.emitBurst(this.px, 1.0, this.pz, '#22d3ee', 18, 8.5, 1.15, 0.42);
+        this.floatingText.spawn('XP MAGNET!', this.px, 2.6, this.pz, 'xp');
+        this.showBanner('XP MAGNET — VACUUMING ALL ORBS!', 2.0);
         soundSynth.playLevelUp();
         break;
       }
@@ -3295,7 +4227,17 @@ export class GameEngine {
     if (this.runEnded) return;
     this.runEnded = true;
     this.phase = 'gameover';
+    this.frozenSlowTimer = 0;
+    this.frozenImmunityTimer = 0;
+    this.bossBerserkSparkTimer = 0;
+    this.pierceTextCooldown = 0;
+    this.pendingEchoSlams.length = 0;
+    this.arenaInteractives.resetBossSurge();
+    this.resetAdaptiveBossHazards();
+    this.playerFrostGroup.visible = false;
     this.cursorReticleGroup.visible = false;
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
     this.keys.clear();
 
     // Milestone bonus shards from survival time (non-farmable)
@@ -3303,11 +4245,21 @@ export class GameEngine {
     const totalShards = this.soulShardsEarned + survivalBonus;
     this.soulShardsEarned = totalShards;
 
+    const score = computeArcadeScore({
+      kills: this.kills,
+      survivalSec: this.elapsedSeconds,
+      level: this.level,
+      bossesDefeated: this.bossKillCount,
+      miniBossesDefeated: this.miniBossKillCount,
+    });
+
     const result: NonNullable<HudSnapshot['runResult']> = {
       victory,
       heroId: this.heroId,
       biomeId: this.biomeId,
       bossesDefeated: this.bossKillCount,
+      miniBossesDefeated: this.miniBossKillCount,
+      score,
       durationSeconds: this.elapsedSeconds,
       kills: this.kills,
       level: this.level,
@@ -3315,6 +4267,8 @@ export class GameEngine {
       soulShardsEarned: totalShards,
       chestsOpened: this.chestsOpened,
       relicsCollected: [...this.relics],
+      passivesCollected: this.passives.map((p) => ({ ...p })),
+      perksCollected: this.perks.map((pk) => ({ ...pk })),
       weaponBreakdown: this.weapons.map((w) => ({
         id: w.id,
         name: w.evolved ? WEAPONS[w.id].evolvedName : WEAPONS[w.id].name,
@@ -3327,8 +4281,70 @@ export class GameEngine {
     this.emitHud(0, result);
   }
 
+  private projectEdgePointer(
+    id: string,
+    kind: HudPointerTarget['kind'],
+    wx: number,
+    wz: number,
+    label: string,
+    color: string
+  ): HudPointerTarget | null {
+    const vw = Math.max(1, this.mountEl.clientWidth);
+    const vh = Math.max(1, this.mountEl.clientHeight);
+    const halfW = vw * 0.5;
+    const halfH = vh * 0.5;
+    const margin = 48;
+    this.bossProjVec.set(wx, 1.6, wz).project(this.camera);
+    const sx = (this.bossProjVec.x * 0.5 + 0.5) * vw;
+    const sy = (-this.bossProjVec.y * 0.5 + 0.5) * vh;
+    const behind = this.bossProjVec.z > 1;
+    const offScreen =
+      behind || sx < margin || sx > vw - margin || sy < margin || sy > vh - margin;
+    if (!offScreen) return null;
+
+    let dx = sx - halfW;
+    let dy = sy - halfH;
+    if (behind) {
+      dx = -dx;
+      dy = -dy;
+    }
+    const angleRad = Math.atan2(dy, dx);
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    const maxX = Math.max(1, halfW - margin);
+    const maxY = Math.max(1, halfH - margin);
+    const tx = Math.abs(cos) > 0.001 ? maxX / Math.abs(cos) : Infinity;
+    const ty = Math.abs(sin) > 0.001 ? maxY / Math.abs(sin) : Infinity;
+    const clampT = Math.min(tx, ty);
+    return {
+      id,
+      kind,
+      label,
+      color,
+      screenX: halfW + cos * clampT,
+      screenY: halfH + sin * clampT,
+      angleRad,
+      distance: Math.round(Math.hypot(wx - this.px, wz - this.pz)),
+      offScreen: true,
+    };
+  }
+
   private emitHud(activeEnemies = 0, runResult: HudSnapshot['runResult'] = null): void {
-    const boss = this.enemyPool.getActiveBoss();
+    const rawBoss = this.enemyPool.getActiveBoss();
+    const rawMini = this.enemyPool.getActiveMiniBoss();
+    const bossVisiblePhase = this.phase !== 'gameover' && this.phase !== 'title';
+    const boss = rawBoss && bossVisiblePhase ? rawBoss : null;
+    const miniBoss = rawMini && bossVisiblePhase ? rawMini : null;
+
+    const bossPointer =
+      boss && this.phase === 'playing'
+        ? this.projectEdgePointer('boss_active', 'boss', boss.x, boss.z, 'BOSS', '#ff2a3c')
+        : null;
+    const miniBossPointer =
+      miniBoss && this.phase === 'playing'
+        ? this.projectEdgePointer('miniboss_active', 'miniboss', miniBoss.x, miniBoss.z, 'MINI-BOSS', '#f97316')
+        : null;
+
     this.onHudUpdate({
       phase: this.phase,
       hp: Math.ceil(this.stats.hp),
@@ -3348,6 +4364,8 @@ export class GameEngine {
       skipsUsed: this.skipsUsed,
       pendingLevelUps: this.queuedDraftLevels.length,
       vacuumActiveTimer: this.vacuumActiveTimer,
+      frozenSlowTimer: this.frozenSlowTimer,
+      frozenSlowMaxDuration: ARENA_INTERACTIVE_CONFIG.frozenCircles.slowDurationSec,
       obsidianWardReady: this.hasRelic('obsidian_ward') && this.obsidianWardTimer <= 0,
       dashCooldownRatio: Math.max(0, Math.min(1, this.dashCooldown / Math.max(0.1, this.dashMaxCooldown))),
       dashCooldownRemaining: Math.max(0, this.dashCooldown),
@@ -3357,7 +4375,8 @@ export class GameEngine {
       skinId: this.skinId,
       biomeId: this.biomeId,
       activeWisps: this.wisps.filter((w) => w.active).length,
-      obeliskStatus: this.arenaInteractives.getObeliskHudStatus(this.px, this.pz),
+      hitShieldCharges: this.hitShieldCharges,
+      towerStatus: this.arenaInteractives.getTowerHudStatus(this.px, this.pz),
       weapons: this.weapons.map((w) => ({ ...w })),
       passives: this.passives.map((p) => ({ ...p })),
       perks: this.perks.map((pk) => ({ ...pk })),
@@ -3373,8 +4392,30 @@ export class GameEngine {
         this.mountEl.clientWidth,
         this.mountEl.clientHeight
       ),
+      bossPointer,
+      miniBossPointer,
+      bossPhaseFlashTick: this.bossPhaseFlashTick,
       nextBossLevel: this.bossScheduler.getStateSnapshot().nextBossLevel,
       spawnRatePerSec: this.spawnDirector.computeBudgetPerSec(this.level, this.elapsedSeconds, !!boss),
+      miniBoss: miniBoss
+        ? {
+            name: miniBoss.miniBossName || 'Tower Champion',
+            hp: Math.max(0, miniBoss.hp),
+            maxHp: miniBoss.maxHp,
+            phase: miniBoss.bossPhase,
+            phaseThresholds: BOSS_SCHEDULE_CONFIG.phaseThresholds,
+            isEnraged: miniBoss.hp / Math.max(1, miniBoss.maxHp) <= 0.5,
+            isBerserk: miniBoss.bossPhase === 3,
+            activeRogueWindow:
+              miniBoss.bossPhase === 3 && miniBoss.bossActiveRogueIdx >= 0
+                ? {
+                    startPct: miniBoss.bossRogueWindows[miniBoss.bossActiveRogueIdx].startPct,
+                    endPct: miniBoss.bossRogueWindows[miniBoss.bossActiveRogueIdx].endPct,
+                  }
+                : null,
+            isAttacking: miniBoss.bossTelegraphTimer > 0 || miniBoss.actionKind === 'mini_dash',
+          }
+        : null,
       boss: boss
         ? (() => {
             const bId = boss.bossId || 'dread_warden';
@@ -3388,7 +4429,15 @@ export class GameEngine {
               maxHp: boss.maxHp,
               phase: boss.bossPhase,
               phaseThresholds: BOSS_SCHEDULE_CONFIG.phaseThresholds,
-              isEnraged: boss.bossPhase === 3,
+              isEnraged: boss.hp / Math.max(1, boss.maxHp) <= 0.5,
+              isBerserk: boss.bossPhase === 3,
+              activeRogueWindow:
+                boss.bossPhase === 3 && boss.bossActiveRogueIdx >= 0
+                  ? {
+                      startPct: boss.bossRogueWindows[boss.bossActiveRogueIdx].startPct,
+                      endPct: boss.bossRogueWindows[boss.bossActiveRogueIdx].endPct,
+                    }
+                  : null,
               isEntering: boss.bossEntranceTimer > 0,
             };
           })()
@@ -3401,19 +4450,381 @@ export class GameEngine {
       chestReveal: this.chestReveal,
       shrineOffers: this.shrineOffers.map((o) => ({ ...o })),
       damageVignetteTick: this.damageVignetteTick,
+      healVignetteTick: this.healVignetteTick,
+      showOnboardingHint: this.showOnboardingHint && this.phase === 'playing',
+      firstLevelUpSessionHint: !this.hasCompletedFirstLevelUpInSession,
       runResult,
     });
+  }
+
+  private updateWorldCallouts(): void {
+    this.worldCallouts.beginFrame();
+    const bobOffset = Math.sin(this.elapsedSeconds * 3.5) * 0.1;
+
+    // 1. Explosive Detonator Crystals within proximity -> [DASH] DETONATE
+    const crystalRangeSq = 10.5 * 10.5;
+    for (let i = 0; i < this.arenaInteractives.crystals.length; i++) {
+      const c = this.arenaInteractives.crystals[i];
+      if (!c.active || c.armed) continue;
+      const dx = c.x - this.px;
+      const dz = c.z - this.pz;
+      if (dx * dx + dz * dz <= crystalRangeSq) {
+        this.worldCallouts.show('crystal', c.x, 2.25 + bobOffset, c.z);
+      }
+    }
+
+    // 2. Ready Ley-Line Speed Pads within proximity -> SPEED BOOST
+    const padRangeSq = 9.0 * 9.0;
+    for (let i = 0; i < this.arenaInteractives.speedPads.length; i++) {
+      const p = this.arenaInteractives.speedPads[i];
+      if (p.cooldown > 0) continue;
+      const dx = p.x - this.px;
+      const dz = p.z - this.pz;
+      if (dx * dx + dz * dz <= padRangeSq) {
+        this.worldCallouts.show('speed_pad', p.x, 1.45 + bobOffset, p.z);
+      }
+    }
+
+    // 3. Uncollected XP Magnets within proximity -> XP MAGNET
+    const magRangeSq = 12.0 * 12.0;
+    for (let i = 0; i < this.lootPool.items.length; i++) {
+      const it = this.lootPool.items[i];
+      if (!it.active || it.type !== 'magnet') continue;
+      const dx = it.x - this.px;
+      const dz = it.z - this.pz;
+      if (dx * dx + dz * dz <= magRangeSq) {
+        this.worldCallouts.show('magnet', it.x, 1.75 + bobOffset, it.z);
+      }
+    }
+
+    // 4. Chargeable Map Towers within proximity (Idle prompt vs Active CHARGING XX% vs BOSS ACTIVE)
+    const towerRangeSq = 13.5 * 13.5;
+    for (let i = 0; i < this.arenaInteractives.towers.length; i++) {
+      const t = this.arenaInteractives.towers[i];
+      if (!t.active || t.spent) continue;
+      const dx = t.x - this.px;
+      const dz = t.z - this.pz;
+      if (dx * dx + dz * dz <= towerRangeSq) {
+        const yPos = 4.65 + bobOffset;
+        if (t.locked) {
+          this.worldCallouts.show('tower_locked', t.x, yPos, t.z);
+        } else if (t.insideRing && t.chargeProgress > 0.01) {
+          const borderHex =
+            t.kind === 'heal'
+              ? '#22c55e'
+              : t.kind === 'power'
+                ? '#facc15'
+                : t.kind === 'shield'
+                  ? '#22d3ee'
+                  : '#f97316';
+          this.worldCallouts.showCharging(t.chargeProgress * 100, borderHex, t.x, yPos, t.z);
+        } else {
+          const calloutKind =
+            t.kind === 'heal'
+              ? 'tower_heal'
+              : t.kind === 'power'
+                ? 'tower_power'
+                : t.kind === 'shield'
+                  ? 'tower_shield'
+                  : 'tower_miniboss';
+          this.worldCallouts.show(calloutKind, t.x, yPos, t.z);
+        }
+      }
+    }
+
+    this.worldCallouts.endFrame();
+  }
+
+  /**
+   * Draws a compact full-arena [-72, 72] tactical minimap directly onto an HTML5 Canvas
+   * without pushing per-frame entity arrays through React state.
+   */
+  renderMinimap(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+    const pad = 4;
+    const innerW = Math.max(1, width - pad * 2);
+    const innerH = Math.max(1, height - pad * 2);
+    const worldSpan = ARENA_HALF_SIZE * 2;
+    const toX = (wx: number) => pad + ((wx + ARENA_HALF_SIZE) / worldSpan) * innerW;
+    const toY = (wz: number) => pad + ((wz + ARENA_HALF_SIZE) / worldSpan) * innerH;
+    const scale = innerW / worldSpan;
+
+    ctx.clearRect(0, 0, width, height);
+
+    // Translucent dark-glass background & biome border
+    const biome = BIOMES[this.biomeId];
+    ctx.fillStyle = 'rgba(7, 11, 24, 0.82)';
+    ctx.fillRect(0, 0, width, height);
+
+    // Subtle 4x4 tactical grid
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let g = 1; g < 4; g++) {
+      const gx = pad + (innerW * g) / 4;
+      const gy = pad + (innerH * g) / 4;
+      ctx.moveTo(gx, pad);
+      ctx.lineTo(gx, height - pad);
+      ctx.moveTo(pad, gy);
+      ctx.lineTo(width - pad, gy);
+    }
+    ctx.stroke();
+
+    // Central Runic Plaza landmark circle
+    const cx = toX(0);
+    const cy = toY(0);
+    ctx.strokeStyle = `${biome.accentColor}44`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(4, 11 * scale), 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Outer arena border
+    ctx.strokeStyle = `${biome.accentColor}88`;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(pad, pad, innerW, innerH);
+
+    // Static obstacles (muted silhouettes)
+    ctx.fillStyle = 'rgba(100, 116, 139, 0.36)';
+    for (let i = 0; i < this.obstacles.length; i++) {
+      const obs = this.obstacles[i];
+      ctx.beginPath();
+      ctx.arc(toX(obs.x), toY(obs.z), Math.max(1.5, obs.radius * scale), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Active Fire Circles (faint orange hazard rings)
+    const fireCircles = this.arenaInteractives.fireCircles;
+    for (let i = 0; i < fireCircles.length; i++) {
+      const fc = fireCircles[i];
+      if (!fc.active) continue;
+      ctx.strokeStyle = fc.stage === 'burning' ? 'rgba(249, 115, 22, 0.78)' : 'rgba(249, 115, 22, 0.42)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(toX(fc.x), toY(fc.z), Math.max(2.5, fc.radius * scale), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Active Frozen Circles (small icy-violet rings distinct from orange Fire Circles & cyan Shield Towers)
+    const frozenCircles = this.arenaInteractives.frozenCircles;
+    for (let i = 0; i < frozenCircles.length; i++) {
+      const fr = frozenCircles[i];
+      if (!fr.active) continue;
+      ctx.strokeStyle = fr.stage === 'burst' ? '#c084fc' : 'rgba(192, 132, 252, 0.78)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(toX(fr.x), toY(fr.z), Math.max(2.5, fr.radius * scale), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Regular Enemies (subtle faint micro-dots drawn below Towers & Bosses so beacon markers pop cleanly)
+    const enemies = this.enemyPool.enemies;
+    let activeMainBoss: EnemyEntity | null = null;
+    let activeMiniBoss: EnemyEntity | null = null;
+
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.32)';
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e.active) continue;
+      if (e.isBoss && !e.isMiniBoss) {
+        activeMainBoss = e;
+        continue;
+      }
+      if (e.isMiniBoss) {
+        activeMiniBoss = e;
+        continue;
+      }
+      if (e.isElite) continue;
+      ctx.fillRect(toX(e.x) - 0.85, toY(e.z) - 0.85, 1.7, 1.7);
+    }
+
+    ctx.fillStyle = '#fb923c';
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e.active || !e.isElite || e.isBoss || e.isMiniBoss) continue;
+      ctx.beginPath();
+      ctx.arc(toX(e.x), toY(e.z), 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Active Good Towers (Green Heal, Gold Power, Cyan Shield) & Bad/Mini-Boss Towers (Pulsing Crimson Red)
+    const nowPulse = 0.82 + Math.sin(this.elapsedSeconds * 5.8) * 0.2;
+    const towers = this.arenaInteractives.towers;
+    for (let i = 0; i < towers.length; i++) {
+      const t = towers[i];
+      if (!t.active || t.spent) continue;
+      const tx = toX(t.x);
+      const ty = toY(t.z);
+      const ringR = Math.max(4.8, 4.5 * scale);
+
+      if (t.kind === 'miniboss') {
+        if (t.locked) {
+          ctx.strokeStyle = 'rgba(153, 27, 27, 0.72)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(tx, ty, ringR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(127, 29, 29, 0.8)';
+          ctx.beginPath();
+          ctx.moveTo(tx, ty - 3.8);
+          ctx.lineTo(tx + 3.4, ty + 3.0);
+          ctx.lineTo(tx - 3.4, ty + 3.0);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          // Pulsing crimson warning ring + bold red triangle beacon
+          ctx.strokeStyle = 'rgba(255, 42, 60, 0.9)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(tx, ty, ringR * (0.94 + Math.sin(this.elapsedSeconds * 7) * 0.14), 0, Math.PI * 2);
+          ctx.stroke();
+
+          const triR = 4.6 * nowPulse;
+          ctx.fillStyle = '#ff2a3c';
+          ctx.strokeStyle = '#fecdd3';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(tx, ty - triR);
+          ctx.lineTo(tx + triR * 0.92, ty + triR * 0.78);
+          ctx.lineTo(tx - triR * 0.92, ty + triR * 0.78);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else {
+        const col = t.kind === 'heal' ? '#22c55e' : t.kind === 'power' ? '#facc15' : '#22d3ee';
+        ctx.fillStyle = `${col}28`;
+        ctx.beginPath();
+        ctx.arc(tx, ty, ringR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(tx, ty, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = col;
+        if (t.kind === 'heal') {
+          ctx.fillRect(tx - 2.8, ty - 0.9, 5.6, 1.8);
+          ctx.fillRect(tx - 0.9, ty - 2.8, 1.8, 5.6);
+        } else if (t.kind === 'power') {
+          ctx.beginPath();
+          ctx.moveTo(tx, ty - 3.2);
+          ctx.lineTo(tx + 3.2, ty);
+          ctx.lineTo(tx, ty + 3.2);
+          ctx.lineTo(tx - 3.2, ty);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(tx, ty, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Field Shrine (Gold square/star)
+    if (this.shrineActive) {
+      const sx = toX(this.shrineX);
+      const sy = toY(this.shrineZ);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(sx - 3.2, sy - 3.2, 6.4, 6.4);
+    }
+
+    // Ground Medkits (+ green cross) & Treasure Chests (Gold diamond/star)
+    const lootItems = this.lootPool.items;
+    for (let i = 0; i < lootItems.length; i++) {
+      const it = lootItems[i];
+      if (!it.active) continue;
+      if (it.type === 'heal') {
+        const hx = toX(it.x);
+        const hy = toY(it.z);
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(hx - 2.8, hy - 1.0, 5.6, 2.0);
+        ctx.fillRect(hx - 1.0, hy - 2.8, 2.0, 5.6);
+      } else if (it.type === 'chest') {
+        const chx = toX(it.x);
+        const chy = toY(it.z);
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(chx - 2.8, chy - 2.8, 5.6, 5.6);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(chx - 2.8, chy - 2.8, 5.6, 5.6);
+      }
+    }
+
+    // Active Mini-Boss (pulsing orange-red diamond)
+    if (activeMiniBoss) {
+      const mx = toX(activeMiniBoss.x);
+      const my = toY(activeMiniBoss.z);
+      const r = 4.6 * nowPulse;
+      ctx.fillStyle = '#f97316';
+      ctx.strokeStyle = '#ffedd5';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(mx, my - r);
+      ctx.lineTo(mx + r, my);
+      ctx.lineTo(mx, my + r);
+      ctx.lineTo(mx - r, my);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Active Main Boss (large pulsing crimson diamond/skull marker)
+    if (activeMainBoss) {
+      const bx = toX(activeMainBoss.x);
+      const by = toY(activeMainBoss.z);
+      const r = 6.2 * nowPulse;
+      ctx.fillStyle = '#ff2a3c';
+      ctx.strokeStyle = '#fecdd3';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(bx, by - r);
+      ctx.lineTo(bx + r, by);
+      ctx.lineTo(bx, by + r);
+      ctx.lineTo(bx - r, by);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(bx - 1.3, by - 1.3, 2.6, 2.6);
+    }
+
+    // Player (bright white/cyan directional arrow aligned with heading)
+    const px = toX(this.px);
+    const py = toY(this.pz);
+    const fx = Math.sin(this.playerYaw);
+    const fy = Math.cos(this.playerYaw);
+    const rx = fy;
+    const ry = -fx;
+
+    ctx.fillStyle = '#67e8f9';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(px + fx * 5.2, py + fy * 5.2);
+    ctx.lineTo(px - fx * 3.4 + rx * 3.5, py - fy * 3.4 + ry * 3.5);
+    ctx.lineTo(px - fx * 1.6, py - fy * 1.6);
+    ctx.lineTo(px - fx * 3.4 - rx * 3.5, py - fy * 3.4 - ry * 3.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
   }
 
   dispose(): void {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('pointerdown', this.handleGlobalPointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('mousedown', this.handleMouseDown);
     window.removeEventListener('blur', this.handleBlur);
     this.floatingText.dispose();
+    this.worldCallouts.dispose();
     this.lootPool.dispose();
     this.arenaInteractives.dispose();
     this.arenaWorld.dispose();
@@ -3422,6 +4833,8 @@ export class GameEngine {
     (this.wispMesh.material as THREE.Material).dispose();
     this.playerAuraMesh.geometry.dispose();
     this.playerAuraMat.dispose();
+    this.scene.remove(this.playerFrostGroup);
+    disposeHeroGroup(this.playerFrostGroup);
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.mountEl) {
       this.mountEl.removeChild(this.renderer.domElement);

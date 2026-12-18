@@ -29,12 +29,14 @@ export interface PlayerProjectile {
   dotDuration: number;
   evolved: boolean;
   life: number;
+  isSplitChild?: boolean;
+  ricochetBouncesLeft?: number;
   hitIds: Set<number>;
 }
 
 export interface GroundHazard {
   active: boolean;
-  kind: 'magma' | 'poison';
+  kind: 'magma' | 'poison' | 'frost';
   weaponId: WeaponId;
   x: number;
   z: number;
@@ -43,6 +45,26 @@ export interface GroundHazard {
   life: number;
   maxLife: number;
   tickTimer: number;
+}
+
+export interface SlashWave {
+  active: boolean;
+  x: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+  yaw: number;
+  currentRadius: number;
+  maxRadius: number;
+  age: number;
+  duration: number;
+  damage: number;
+  critChance: number;
+  critMult: number;
+  knockback: number;
+  applyBurn: boolean;
+  burnDps: number;
+  hitIds: Set<number>;
 }
 
 export interface ExpandingPulse {
@@ -76,11 +98,13 @@ const MAX_PROJ = 240;
 const MAX_GLAIVES = 10;
 const MAX_HAZARDS = 24;
 const MAX_PULSES = 8;
+const MAX_SLASHES = 8;
 
 export class ProjectilePool {
   readonly projectiles: PlayerProjectile[] = [];
   readonly hazards: GroundHazard[] = [];
   readonly pulses: ExpandingPulse[] = [];
+  readonly slashes: SlashWave[] = [];
 
   private readonly boltMesh: THREE.InstancedMesh;
   private readonly evolvedGlowMesh: THREE.InstancedMesh;
@@ -89,10 +113,12 @@ export class ProjectilePool {
   private readonly hazardMesh: THREE.InstancedMesh;
   private readonly hazardBorderMesh: THREE.InstancedMesh;
   private readonly pulseMesh: THREE.InstancedMesh;
+  private readonly slashMesh: THREE.InstancedMesh;
   private readonly dummy = new THREE.Object3D();
   private readonly color = new THREE.Color();
   private projCursor = 0;
   private pulseCursor = 0;
+  private slashCursor = 0;
 
   constructor(scene: THREE.Scene) {
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -270,6 +296,44 @@ export class ProjectilePool {
       });
     }
     scene.add(this.pulseMesh);
+
+    // Pooled Brawler Wide Energy Slash Waves (Forward 100° Crescent Arcs)
+    const slashGeo = new THREE.RingGeometry(0.68, 1.0, 22, 1, -Math.PI * 0.28, Math.PI * 0.56);
+    slashGeo.rotateX(-Math.PI / 2);
+    const slashMat = new THREE.MeshBasicMaterial({
+      color: '#fde047',
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.slashMesh = new THREE.InstancedMesh(slashGeo, slashMat, MAX_SLASHES);
+    this.slashMesh.frustumCulled = false;
+    this.slashMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < MAX_SLASHES; i++) {
+      this.slashMesh.setMatrixAt(i, zero);
+      this.slashes.push({
+        active: false,
+        x: 0,
+        z: 0,
+        dirX: 0,
+        dirZ: 1,
+        yaw: 0,
+        currentRadius: 1.2,
+        maxRadius: 7.6,
+        age: 0,
+        duration: 0.32,
+        damage: 32,
+        critChance: 0.1,
+        critMult: 1.8,
+        knockback: 10,
+        applyBurn: false,
+        burnDps: 0,
+        hitIds: new Set<number>(),
+      });
+    }
+    scene.add(this.slashMesh);
   }
 
   spawnProjectile(opts: Omit<PlayerProjectile, 'active' | 'hitIds'>): void {
@@ -299,6 +363,8 @@ export class ProjectilePool {
     p.dotDuration = opts.dotDuration;
     p.evolved = opts.evolved;
     p.life = opts.life;
+    p.isSplitChild = opts.isSplitChild ?? false;
+    p.ricochetBouncesLeft = opts.ricochetBouncesLeft ?? 0;
     p.hitIds.clear();
 
     if (p.kind === 'needle') {
@@ -347,12 +413,35 @@ export class ProjectilePool {
     if (this.pulseMesh.instanceColor) this.pulseMesh.instanceColor.needsUpdate = true;
   }
 
+  spawnSlash(opts: Omit<SlashWave, 'active' | 'currentRadius' | 'age' | 'hitIds'>): void {
+    const idx = this.slashCursor;
+    this.slashCursor = (this.slashCursor + 1) % this.slashes.length;
+    const sw = this.slashes[idx];
+    sw.active = true;
+    sw.x = opts.x;
+    sw.z = opts.z;
+    sw.dirX = opts.dirX;
+    sw.dirZ = opts.dirZ;
+    sw.yaw = opts.yaw;
+    sw.currentRadius = 1.2;
+    sw.maxRadius = opts.maxRadius;
+    sw.age = 0;
+    sw.duration = opts.duration;
+    sw.damage = opts.damage;
+    sw.critChance = opts.critChance;
+    sw.critMult = opts.critMult;
+    sw.knockback = opts.knockback;
+    sw.applyBurn = opts.applyBurn;
+    sw.burnDps = opts.burnDps;
+    sw.hitIds.clear();
+  }
+
   /**
    * Spawns a ground hazard while pushing it clear of obstacles and enforcing
    * active caps (recycling the oldest hazard of the same kind first).
    */
   spawnHazard(
-    kind: 'magma' | 'poison',
+    kind: 'magma' | 'poison' | 'frost',
     weaponId: WeaponId,
     x: number,
     z: number,
@@ -362,7 +451,11 @@ export class ProjectilePool {
     obstacles: ArenaObstacle[] = []
   ): void {
     const maxOfKind =
-      kind === 'magma' ? COMBAT_BALANCE_CAPS.maxMagmaCraters : COMBAT_BALANCE_CAPS.maxPoisonClouds;
+      kind === 'magma'
+        ? COMBAT_BALANCE_CAPS.maxMagmaCraters
+        : kind === 'frost'
+          ? COMBAT_BALANCE_CAPS.maxFrostZones
+          : COMBAT_BALANCE_CAPS.maxPoisonClouds;
 
     // Nudge center out of any obstacle so crater/cloud isn't hidden inside a pillar
     let hx = x;
@@ -425,9 +518,9 @@ export class ProjectilePool {
     h.maxLife = duration;
     h.tickTimer = 0.2;
 
-    this.color.set(kind === 'magma' ? '#f97316' : '#4ade80');
+    this.color.set(kind === 'magma' ? '#f97316' : kind === 'frost' ? '#38bdf8' : '#4ade80');
     this.hazardMesh.setColorAt(idx, this.color);
-    this.color.set(kind === 'magma' ? '#fb7185' : '#a3e635');
+    this.color.set(kind === 'magma' ? '#fb7185' : kind === 'frost' ? '#bae6fd' : '#a3e635');
     this.hazardBorderMesh.setColorAt(idx, this.color);
     if (this.hazardMesh.instanceColor) this.hazardMesh.instanceColor.needsUpdate = true;
     if (this.hazardBorderMesh.instanceColor) this.hazardBorderMesh.instanceColor.needsUpdate = true;
@@ -553,6 +646,24 @@ export class ProjectilePool {
       this.pulseMesh.setMatrixAt(i, d.matrix);
     }
     this.pulseMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < this.slashes.length; i++) {
+      const sw = this.slashes[i];
+      if (!sw.active) {
+        d.position.set(0, -100, 0);
+        d.scale.set(0, 0, 0);
+        d.updateMatrix();
+        this.slashMesh.setMatrixAt(i, d.matrix);
+        continue;
+      }
+      d.position.set(sw.x, 0.72, sw.z);
+      // Orient arc toward travel yaw (Three RingGeometry +X starts at angle 0)
+      d.rotation.set(0, sw.yaw, 0);
+      d.scale.set(sw.currentRadius, 1, sw.currentRadius);
+      d.updateMatrix();
+      this.slashMesh.setMatrixAt(i, d.matrix);
+    }
+    this.slashMesh.instanceMatrix.needsUpdate = true;
   }
 
   clear(): void {
@@ -588,5 +699,12 @@ export class ProjectilePool {
       this.pulseMesh.setMatrixAt(i, zero);
     }
     this.pulseMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < this.slashes.length; i++) {
+      this.slashes[i].active = false;
+      this.slashes[i].hitIds.clear();
+      this.slashMesh.setMatrixAt(i, zero);
+    }
+    this.slashMesh.instanceMatrix.needsUpdate = true;
   }
 }

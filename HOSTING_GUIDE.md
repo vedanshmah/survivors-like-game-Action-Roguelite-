@@ -30,7 +30,19 @@ Cloudflare Workers will detect the push to `beta` and build a **Preview URL** in
 
 ---
 
-## 2. Ship to Live (`main` branch + Version Tag)
+## 2. Apply Leaderboard Database Migration (Before Merging to Live)
+
+If this update includes a new file in `migrations/` (for the Cloudflare D1 leaderboard), run the production migration **once** before shipping `main`:
+
+```powershell
+npx wrangler d1 migrations apply swarmbreak-leaderboard --remote
+```
+
+*(For local Worker + D1 testing on `beta`, run `npm run db:migrate:local` then `npm run preview:worker`.)*
+
+---
+
+## 3. Ship to Live (`main` branch + Version Tag)
 
 Once your `beta` preview looks good, merge it into `main` and bump the version tag:
 
@@ -58,7 +70,7 @@ Pushing to `main` automatically runs `npm run build` and `npx wrangler deploy` o
 
 ---
 
-## 3. How to Roll Back a Bad Update
+## 4. How to Roll Back a Bad Update
 
 ### Option A: Instant Rollback in Cloudflare (Fastest, 10 seconds)
 1. Open the **Cloudflare Dashboard** → **Workers & Pages** → **`swarmbreak`**.

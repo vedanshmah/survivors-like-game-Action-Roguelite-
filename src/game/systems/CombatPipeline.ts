@@ -88,8 +88,9 @@ export const COMBAT_BALANCE_CAPS = {
   maxGlaiveBlades: 10,
   maxMagmaCraters: 8,
   maxPoisonClouds: 10,
-  glacialHealPerPulseCap: 10,
-  glacialHealCooldownSec: 1.1,
+  maxFrostZones: 6,
+  glacialHealPerPulseCap: 6,
+  glacialHealCooldownSec: 1.8,
 };
 
 export interface WeaponEffectiveStats {
@@ -124,9 +125,9 @@ export function computeWeaponEffectiveStats(
   const totalCdr = Math.min(COMBAT_BALANCE_CAPS.maxCooldownReduction, stats.cooldownReduction);
   const cdrFactor = (1 - totalCdr) * hasteBuffMult;
 
-  const evoDmg = w.evolved ? 1.25 : 1.0;
-  const evoArea = w.evolved ? 1.18 : 1.0;
-  const evoCd = w.evolved ? 0.85 : 1.0;
+  const evoDmg = w.evolved ? 1.18 : 1.0;
+  const evoArea = w.evolved ? 1.16 : 1.0;
+  const evoCd = w.evolved ? 0.88 : 1.0;
   const evoCount = w.evolved ? (w.id === 'stormcaller' ? 4 : 1) : 0;
   const evoPierce = w.evolved ? 1 : 0;
 

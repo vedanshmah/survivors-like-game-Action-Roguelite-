@@ -1,13 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crosshair, Mouse, Pause, Play, Sparkles, Zap } from 'lucide-react';
+import { Crosshair, Mouse, Move, Pause, Play, Sparkles, Zap } from 'lucide-react';
 
 interface ControlsIntroModalProps {
+  isTouchMode?: boolean;
   onSkip: () => void;
 }
 
 const INTRO_SECONDS = 10;
 
-export const ControlsIntroModal: React.FC<ControlsIntroModalProps> = ({ onSkip }) => {
+export const ControlsIntroModal: React.FC<ControlsIntroModalProps> = ({
+  isTouchMode = false,
+  onSkip,
+}) => {
   const [secondsLeft, setSecondsLeft] = useState(INTRO_SECONDS);
   const onSkipRef = useRef(onSkip);
   onSkipRef.current = onSkip;
@@ -33,36 +37,65 @@ export const ControlsIntroModal: React.FC<ControlsIntroModalProps> = ({ onSkip }
 
   const progressPct = ((INTRO_SECONDS - secondsLeft) / INTRO_SECONDS) * 100;
 
-  const controls = [
-    {
-      icon: <Mouse size={18} color="#38bdf8" />,
-      keyLabel: 'MOVE MOUSE',
-      desc: 'Your agent smoothly follows your cursor path',
-    },
-    {
-      icon: <Zap size={18} color="#fbbf24" />,
-      keyLabel: 'LEFT CLICK / SPACE',
-      desc: 'Dash through danger with brief invulnerability',
-    },
-    {
-      icon: <Crosshair size={18} color="#c084fc" />,
-      keyLabel: 'AUTO-ATTACK',
-      desc: 'Weapons fire automatically at nearby threats',
-    },
-    {
-      icon: <Sparkles size={18} color="#4ade80" />,
-      keyLabel: 'KEYS 1 / 2 / 3',
-      desc: 'Quick-pick level-up cards & weapon evolutions',
-    },
-    {
-      icon: <Pause size={18} color="#94a3b8" />,
-      keyLabel: 'ESC / P',
-      desc: 'Pause combat or check collected relics anytime',
-    },
-  ];
+  const controls = isTouchMode
+    ? [
+        {
+          icon: <Move size={18} color="#38bdf8" />,
+          keyLabel: 'DRAG THUMBSTICK',
+          desc: 'Touch anywhere on the bottom-left side to steer',
+        },
+        {
+          icon: <Zap size={18} color="#fbbf24" />,
+          keyLabel: 'TAP DASH BUTTON',
+          desc: 'Instant dodge burst with brief invulnerability',
+        },
+        {
+          icon: <Crosshair size={18} color="#c084fc" />,
+          keyLabel: 'AUTO-SHOOT',
+          desc: 'Weapons fire automatically at nearby enemies',
+        },
+        {
+          icon: <Sparkles size={18} color="#4ade80" />,
+          keyLabel: 'TAP CARDS',
+          desc: 'Tap upgrade cards when you level up',
+        },
+        {
+          icon: <Pause size={18} color="#94a3b8" />,
+          keyLabel: 'TOP-RIGHT PAUSE',
+          desc: 'Pause or check your items anytime',
+        },
+      ]
+    : [
+        {
+          icon: <Mouse size={18} color="#38bdf8" />,
+          keyLabel: 'MOVE MOUSE',
+          desc: 'Your character smoothly follows your cursor',
+        },
+        {
+          icon: <Zap size={18} color="#fbbf24" />,
+          keyLabel: 'LEFT CLICK / SPACE',
+          desc: 'Dash through danger with brief invulnerability',
+        },
+        {
+          icon: <Crosshair size={18} color="#c084fc" />,
+          keyLabel: 'AUTO-SHOOT',
+          desc: 'Weapons fire automatically at nearby enemies',
+        },
+        {
+          icon: <Sparkles size={18} color="#4ade80" />,
+          keyLabel: 'KEYS 1 / 2 / 3',
+          desc: 'Pick level-up cards and upgrades fast',
+        },
+        {
+          icon: <Pause size={18} color="#94a3b8" />,
+          keyLabel: 'ESC / P',
+          desc: 'Pause or check your bonus items anytime',
+        },
+      ];
 
   return (
     <div
+      className="modal-backdrop"
       style={{
         position: 'fixed',
         inset: 0,
@@ -72,7 +105,7 @@ export const ControlsIntroModal: React.FC<ControlsIntroModalProps> = ({ onSkip }
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '20px',
+        padding: '16px',
       }}
     >
       <div
@@ -80,7 +113,7 @@ export const ControlsIntroModal: React.FC<ControlsIntroModalProps> = ({ onSkip }
         style={{
           width: 'min(480px, 94vw)',
           borderRadius: '20px',
-          padding: '24px 26px',
+          padding: isTouchMode ? '18px 16px' : '24px 26px',
           border: '1px solid rgba(56, 189, 248, 0.42)',
           boxShadow: '0 24px 60px rgba(0, 0, 0, 0.65)',
           display: 'flex',
@@ -91,7 +124,7 @@ export const ControlsIntroModal: React.FC<ControlsIntroModalProps> = ({ onSkip }
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
           <div>
             <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#38bdf8', letterSpacing: '0.14em' }}>
-              ARENA BRIEFING
+              HOW TO PLAY
             </div>
             <h2 className="font-display" style={{ fontSize: '24px', fontWeight: 800, color: '#f8fafc' }}>
               CONTROLS
@@ -164,7 +197,7 @@ export const ControlsIntroModal: React.FC<ControlsIntroModalProps> = ({ onSkip }
             gap: '8px',
           }}
         >
-          <Play size={16} fill="#ffffff" /> Skip & Enter Combat (Space / Enter)
+          <Play size={16} fill="#ffffff" /> {isTouchMode ? 'Tap to Start Combat' : 'Skip & Enter Combat (Space / Enter)'}
         </button>
       </div>
     </div>

@@ -1,4 +1,5 @@
 import {
+  HEROES,
   PASSIVES,
   PERK_LIST,
   RARITY_COLORS,
@@ -10,6 +11,7 @@ import {
   ActivePassiveState,
   ActivePerkState,
   ActiveWeaponState,
+  HeroId,
   PassiveDef,
   PerkDef,
   Rarity,
@@ -48,29 +50,29 @@ interface TimedTemplate {
 export const TIMED_BUFF_POOL: TimedTemplate[] = [
   {
     id: 'xp_magnet',
-    title: 'Polaris Vacuum',
+    title: 'Map Magnet',
     duration: 7,
-    summary: 'Pulls all XP orbs on the arena directly to you.',
+    summary: 'Pulls every XP gem on the map to you.',
     effectLabel: 'Duration',
-    effectValue: '7s Vacuum',
+    effectValue: '7s Pull All',
     permLabel: 'Permanent',
-    permValue: '+8% Pickup',
+    permValue: '+8% Range',
   },
   {
     id: 'double_attack',
-    title: 'Titan Overdrive',
+    title: 'Double Damage',
     duration: 8,
     summary: 'Doubles all weapon damage briefly.',
     effectLabel: 'Duration',
     effectValue: '8s (2.0x DMG)',
     permLabel: 'Permanent',
-    permValue: '+6% Might',
+    permValue: '+6% DMG',
   },
   {
     id: 'regen_surge',
-    title: 'Crimson Renewal',
+    title: 'Fast Heal',
     duration: 8,
-    summary: 'Rapidly restores health over time.',
+    summary: 'Rapidly heals your health over time.',
     effectLabel: 'Duration',
     effectValue: '8s (+14 HP/s)',
     permLabel: 'Instant',
@@ -78,19 +80,19 @@ export const TIMED_BUFF_POOL: TimedTemplate[] = [
   },
   {
     id: 'frenzy_haste',
-    title: 'Quicksilver Surge',
+    title: 'Speed Rush',
     duration: 8,
-    summary: 'Greatly boosts attack speed & movement.',
+    summary: 'Big boost to move and attack speed.',
     effectLabel: 'Duration',
-    effectValue: '8s (+65% Haste)',
+    effectValue: '8s (+65% Speed)',
     permLabel: 'Permanent',
-    permValue: '+5% Speed',
+    permValue: '+5% Move Speed',
   },
   {
     id: 'crit_overload',
-    title: 'Executioner Eye',
+    title: 'Crit Rush',
     duration: 9,
-    summary: 'Massive critical hit rate & crit power burst.',
+    summary: 'Huge boost to critical hit chance.',
     effectLabel: 'Duration',
     effectValue: '9s (+45% Crit)',
     permLabel: 'Permanent',
@@ -99,6 +101,7 @@ export const TIMED_BUFF_POOL: TimedTemplate[] = [
 ];
 
 export interface DraftContext {
+  heroId?: HeroId;
   weapons: ActiveWeaponState[];
   passives: ActivePassiveState[];
   perks: ActivePerkState[];
@@ -115,8 +118,17 @@ export interface DraftContext {
 export interface PoolCandidate {
   banishKey: string;
   weight: number;
-  categoryGroup: 'synergy' | 'weapon_upgrade' | 'weapon_unlock' | 'passive' | 'perk';
+  categoryGroup: 'synergy' | 'weapon_upgrade' | 'weapon_unlock' | 'passive' | 'class' | 'perk';
   build: () => UpgradeChoice;
+}
+
+export function resolveActiveHero(heroId: HeroId | undefined, weapons: ActiveWeaponState[]): HeroId {
+  if (heroId) return heroId;
+  const firstId = weapons[0]?.id;
+  if (firstId === 'solar_glaive') return 'vanguard';
+  if (firstId === 'venom_needles') return 'nightstalker';
+  if (firstId === 'frost_nova') return 'soulbinder';
+  return 'arcanist';
 }
 
 /**
@@ -161,21 +173,28 @@ export function rollRarity(
 }
 
 /**
- * Checks whether a conditional Perk can interact meaningfully with the current loadout.
+ * Checks whether a Class upgrade or Perk is eligible for the active hero, weapon, and level.
  */
 export function isPerkEligible(
   perk: PerkDef,
   weapons: ActiveWeaponState[],
-  perks: ActivePerkState[]
+  perks: ActivePerkState[],
+  playerLevel = 4,
+  heroId?: HeroId
 ): boolean {
+  if (playerLevel < UPGRADE_DRAFT_CONFIG.advancedUpgradesMinLevel) return false;
+  const activeHero = resolveActiveHero(heroId, weapons);
+  if (perk.requiredHero && perk.requiredHero !== activeHero) return false;
+
   const existing = perks.find((p) => p.id === perk.id);
   if (existing && existing.rank >= perk.maxRank) return false;
 
   const hasWeapon = (id: WeaponId) => weapons.some((w) => w.id === id);
   const hasEvolved = (id: WeaponId) => weapons.some((w) => w.id === id && w.evolved);
+  const hasBurnPerk = perks.some((p) => p.id === 'brawler_blazing_spin');
 
   if (perk.requiresElement === 'burn') {
-    return hasWeapon('meteor_mortar') || hasEvolved('solar_glaive');
+    return hasWeapon('meteor_mortar') || hasEvolved('solar_glaive') || hasBurnPerk;
   }
   if (perk.requiresElement === 'poison') {
     return hasWeapon('venom_needles');
@@ -189,7 +208,10 @@ export function isPerkEligible(
   return true;
 }
 
-function getWeaponEvolutionPairWeapons(passiveId: string): WeaponDef[] {
+function getWeaponEvolutionPairWeapons(passiveId: string, activeHero: HeroId): WeaponDef[] {
+  const heroWeaponId = HEROES[activeHero].startingWeapon;
+  const heroMatch = WEAPONS[heroWeaponId];
+  if (heroMatch && heroMatch.synergyPassive === passiveId) return [heroMatch];
   return WEAPON_LIST.filter((w) => w.synergyPassive === passiveId);
 }
 
@@ -228,20 +250,20 @@ function buildWeaponUpgradeChoice(
 
   if (nextCount > curCount) {
     effects.push({
-      label: w.id === 'solar_glaive' ? 'Blades' : w.id === 'stormcaller' ? 'Chains' : 'Projectiles',
+      label: w.id === 'solar_glaive' ? 'Blades' : w.id === 'stormcaller' ? 'Jumps' : 'Shots',
       value: `${curCount} -> ${nextCount}`,
     });
   } else if (nextStep.areaMult > curStep.areaMult) {
     const curA = Math.round(curStep.areaMult * 100);
     const nxtA = Math.round(nextStep.areaMult * 100);
-    effects.push({ label: 'Area Size', value: `${curA}% -> ${nxtA}%` });
+    effects.push({ label: 'Size', value: `${curA}% -> ${nxtA}%` });
   } else if (nextStep.bonusPierce > curStep.bonusPierce) {
     effects.push({
       label: 'Pierce',
       value: `${def.basePierce + curStep.bonusPierce} -> ${def.basePierce + nextStep.bonusPierce}`,
     });
   } else {
-    effects.push({ label: 'Upgrade', value: nextStep.highlight });
+    effects.push({ label: 'Bonus', value: nextStep.highlight });
   }
 
   return {
@@ -253,7 +275,7 @@ function buildWeaponUpgradeChoice(
     subtitle: `Level ${w.level} -> ${nextLvl}`,
     summary: nextStep.highlight,
     effects,
-    synergyHint: evolutionReady ? `EVOLUTION READY (${pairDef.name})` : `Evolves with: ${pairDef.name}`,
+    synergyHint: evolutionReady ? `MAX UPGRADE READY! (${pairDef.name})` : `Combines with: ${pairDef.name}`,
     evolutionPair: pairDef.name,
     evolutionReady,
     banishKey: `weapon:${w.id}`,
@@ -287,9 +309,9 @@ function buildWeaponUnlockChoice(
     effects: [
       { label: 'Damage', value: `${dmg}` },
       { label: 'Cooldown', value: `${def.baseCooldown.toFixed(2)}s` },
-      { label: 'Pattern', value: def.patternTag },
+      { label: 'Style', value: def.patternTag },
     ],
-    synergyHint: `Evolves with: ${pairDef.name}`,
+    synergyHint: `Combines with: ${pairDef.name}`,
     evolutionPair: pairDef.name,
     evolutionReady: hasPassive,
     banishKey: `weapon:${def.id}`,
@@ -316,14 +338,14 @@ function buildSynergyChoice(w: ActiveWeaponState): UpgradeChoice {
     category: 'Evolution',
     rarity: 'Synergy',
     title: def.evolvedName,
-    subtitle: `LEGENDARY EVOLUTION (${def.name})`,
+    subtitle: `MAX UPGRADE (${def.name})`,
     summary: def.synergyDesc,
     effects: [
-      { label: 'Evolution', value: `${def.name} -> ${def.evolvedName}` },
+      { label: 'Upgrade', value: `${def.name} -> ${def.evolvedName}` },
       { label: 'Damage', value: `${curDmg} -> ${evoDmg}` },
-      { label: 'Catalyst', value: pairDef.name },
+      { label: 'Paired Item', value: pairDef.name },
     ],
-    synergyHint: `EVOLUTION READY · ${pairDef.name} Paired`,
+    synergyHint: `MAX UPGRADE READY · ${pairDef.name}`,
     evolutionPair: pairDef.name,
     evolutionReady: true,
     banishKey: `synergy:${w.id}`,
@@ -340,7 +362,8 @@ function buildPassiveChoice(
   pDef: PassiveDef,
   currentLevel: number,
   rarity: Rarity,
-  weapons: ActiveWeaponState[]
+  weapons: ActiveWeaponState[],
+  activeHero: HeroId
 ): UpgradeChoice {
   const mult = RARITY_MULTIPLIER[rarity];
   const scale = 0.85 + mult * 0.15;
@@ -352,12 +375,12 @@ function buildPassiveChoice(
   if (b.cooldownReduction) {
     const cur = Math.round(currentLevel * b.cooldownReduction * 100);
     const add = Math.round(b.cooldownReduction * scale * 100);
-    effects.push({ label: 'Haste', value: `${cur}% -> ${Math.min(58, cur + add)}%` });
+    effects.push({ label: 'Attack Speed', value: `+${cur}% -> +${Math.min(58, cur + add)}%` });
   }
   if (b.moveSpeed) {
     const cur = Math.round(currentLevel * b.moveSpeed * 100);
     const add = Math.round(b.moveSpeed * scale * 100);
-    effects.push({ label: 'Speed', value: `+${cur}% -> +${cur + add}%` });
+    effects.push({ label: 'Move Speed', value: `+${cur}% -> +${cur + add}%` });
   }
   if (b.maxHp) {
     const curHp = currentLevel * b.maxHp;
@@ -382,7 +405,7 @@ function buildPassiveChoice(
   if (b.pickupRadius) {
     const curP = Math.round(currentLevel * b.pickupRadius * 100);
     const addP = Math.round(b.pickupRadius * scale * 100);
-    effects.push({ label: 'Pickup', value: `+${curP}% -> +${curP + addP}%` });
+    effects.push({ label: 'Range', value: `+${curP}% -> +${curP + addP}%` });
   }
   if (b.xpMultiplier) {
     const curX = Math.round(currentLevel * b.xpMultiplier * 100);
@@ -392,28 +415,46 @@ function buildPassiveChoice(
   if (b.areaMultiplier) {
     const curA = Math.round(currentLevel * b.areaMultiplier * 100);
     const addA = Math.round(b.areaMultiplier * scale * 100);
-    effects.push({ label: 'Area', value: `+${curA}% -> +${curA + addA}%` });
+    effects.push({ label: 'Range / Size', value: `+${curA}% -> +${curA + addA}%` });
   }
   if (b.bonusProjectiles) {
     const curB = Math.floor(currentLevel / 2) + (currentLevel >= 5 ? 1 : 0);
     const nxtB = Math.floor(nextLevel / 2) + (nextLevel >= 5 ? 1 : 0);
+    const extraLabel =
+      activeHero === 'vanguard'
+        ? 'Extra Blades'
+        : activeHero === 'soulbinder'
+          ? 'Extra Hits'
+          : 'Extra Shots';
     effects.push({
-      label: 'Extra Proj',
+      label: extraLabel,
       value: nxtB > curB ? `+${curB} -> +${nxtB}` : `+${curB} (next at Rank ${nextLevel % 2 === 0 ? nextLevel : nextLevel + 1})`,
     });
   }
   if (b.might) {
     const curM = Math.round(currentLevel * b.might * 100);
     const addM = Math.round(b.might * scale * 100);
-    effects.push({ label: 'Might', value: `+${curM}% -> +${curM + addM}%` });
+    effects.push({ label: 'Damage', value: `+${curM}% -> +${curM + addM}%` });
   }
   if (b.dotMultiplier) {
     const curD = Math.round(currentLevel * b.dotMultiplier * 100);
     const addD = Math.round(b.dotMultiplier * scale * 100);
-    effects.push({ label: 'Status DoT', value: `+${curD}% -> +${curD + addD}%` });
+    effects.push({ label: 'Burn/Poison', value: `+${curD}% -> +${curD + addD}%` });
   }
 
-  const pairedWeapons = getWeaponEvolutionPairWeapons(pDef.id);
+  let customTitle = pDef.name;
+  let customSummary = pDef.description;
+  if (pDef.id === 'amplifier_prism') {
+    if (activeHero === 'vanguard') {
+      customTitle = 'Wider & More Blades';
+      customSummary = 'Wider blade reach and +1 blade every 2 ranks.';
+    } else if (activeHero === 'soulbinder') {
+      customTitle = 'Bigger Freeze Range';
+      customSummary = 'Bigger freeze blasts and stronger ring area.';
+    }
+  }
+
+  const pairedWeapons = getWeaponEvolutionPairWeapons(pDef.id, activeHero);
   const ownedPairNames = pairedWeapons.map((w) => w.name).join(' / ');
   const evoReadyWeapon = pairedWeapons.find((pw) => {
     const owned = weapons.find((w) => w.id === pw.id);
@@ -425,13 +466,15 @@ function buildPassiveChoice(
     kind: 'passive',
     category: 'Passive',
     rarity,
-    title: pDef.name,
-    subtitle: currentLevel === 0 ? 'New Passive (Rank 1)' : `Rank ${currentLevel} -> ${nextLevel}`,
-    summary: pDef.description,
+    title: customTitle,
+    subtitle: currentLevel === 0 ? 'New Boost (Rank 1)' : `Rank ${currentLevel} -> ${nextLevel}`,
+    summary: customSummary,
     effects: effects.slice(0, 3),
     synergyHint: evoReadyWeapon
-      ? `EVOLUTION READY (${evoReadyWeapon.name})`
-      : `Synergizes: ${ownedPairNames}`,
+      ? `MAX UPGRADE READY! (${evoReadyWeapon.name})`
+      : HEROES[activeHero].startingWeapon && WEAPONS[HEROES[activeHero].startingWeapon].synergyPassive === pDef.id
+        ? `Combines with: ${ownedPairNames}`
+        : undefined,
     evolutionPair: ownedPairNames,
     evolutionReady: Boolean(evoReadyWeapon),
     banishKey: `passive:${pDef.id}`,
@@ -465,8 +508,8 @@ function buildPerkChoice(perk: PerkDef, curRank: number, minRarity: Rarity = 'Ra
       const nxtD = Math.round(nextRank * pb.conductiveFrost.bonusDmgPerRank * 100);
       const curR = Math.round(curRank * pb.conductiveFrost.chainRangeBonusPerRank * 100);
       const nxtR = Math.round(nextRank * pb.conductiveFrost.chainRangeBonusPerRank * 100);
-      effects.push({ label: 'Cross Dmg', value: `+${curD}% -> +${nxtD}%` });
-      effects.push({ label: 'Chain Range', value: `+${curR}% -> +${nxtR}%` });
+      effects.push({ label: 'Bonus DMG', value: `+${curD}% -> +${nxtD}%` });
+      effects.push({ label: 'Jump Range', value: `+${curR}% -> +${nxtR}%` });
       break;
     }
     case 'pandemic_spread': {
@@ -479,8 +522,8 @@ function buildPerkChoice(perk: PerkDef, curRank: number, minRarity: Rarity = 'Ra
     case 'phantom_dash': {
       const curDmg = curRank === 0 ? 0 : Math.round(pb.phantomDash.baseDamage * (1 + (curRank - 1) * 0.45));
       const nxtDmg = Math.round(pb.phantomDash.baseDamage * (1 + (nextRank - 1) * 0.45));
-      effects.push({ label: 'Cryo Nova', value: `${curDmg} -> ${nxtDmg}` });
-      effects.push({ label: 'Chill', value: `${pb.phantomDash.chillSec}s Slow` });
+      effects.push({ label: 'Cold Blast', value: `${curDmg} -> ${nxtDmg}` });
+      effects.push({ label: 'Slow Time', value: `${pb.phantomDash.chillSec}s` });
       break;
     }
     case 'momentum_surge': {
@@ -488,22 +531,131 @@ function buildPerkChoice(perk: PerkDef, curRank: number, minRarity: Rarity = 'Ra
       const nxtH = Math.round(nextRank * pb.momentumSurge.hastePerRank * 100);
       const curC = Math.round(curRank * pb.momentumSurge.critPerRank * 100);
       const nxtC = Math.round(nextRank * pb.momentumSurge.critPerRank * 100);
-      effects.push({ label: 'Post-Dash Haste', value: `+${curH}% -> +${nxtH}%` });
-      effects.push({ label: 'Post-Dash Crit', value: `+${curC}% -> +${nxtC}%` });
+      effects.push({ label: 'Dash Speed', value: `+${curH}% -> +${nxtH}%` });
+      effects.push({ label: 'Dash Crit', value: `+${curC}% -> +${nxtC}%` });
       break;
     }
     case 'thorns_pulse': {
       const curDmg = curRank === 0 ? 0 : Math.round(pb.thornsPulse.baseDamage * (1 + (curRank - 1) * 0.5));
       const nxtDmg = Math.round(pb.thornsPulse.baseDamage * (1 + (nextRank - 1) * 0.5));
-      effects.push({ label: 'Pulse DMG', value: `${curDmg} -> ${nxtDmg}` });
+      effects.push({ label: 'Blast DMG', value: `${curDmg} -> ${nxtDmg}` });
       effects.push({ label: 'Cooldown', value: `${pb.thornsPulse.cooldownSec.toFixed(1)}s` });
       break;
     }
     case 'aegis_ward': {
       const curHeal = Math.round(curRank * pb.aegisWard.healRatioPerRank * 100);
       const nxtHeal = Math.round(nextRank * pb.aegisWard.healRatioPerRank * 100);
-      effects.push({ label: 'Emergency Heal', value: `${curHeal}% -> ${nxtHeal}%` });
-      effects.push({ label: 'Shield DR', value: `35% (${pb.aegisWard.drDurationSec}s)` });
+      effects.push({ label: 'Heal', value: `${curHeal}% -> ${nxtHeal}%` });
+      effects.push({ label: 'Shield', value: `35% (${pb.aegisWard.drDurationSec}s)` });
+      break;
+    }
+    case 'brawler_energy_slash': {
+      const curDmg = curRank === 0 ? 0 : pb.brawlerSlash.baseDamage + (curRank - 1) * pb.brawlerSlash.damageStep;
+      const nxtDmg = pb.brawlerSlash.baseDamage + (nextRank - 1) * pb.brawlerSlash.damageStep;
+      const nxtRad = +(pb.brawlerSlash.baseRadius + (nextRank - 1) * pb.brawlerSlash.radiusStep).toFixed(1);
+      effects.push({ label: 'Wave DMG', value: `${curDmg} -> ${nxtDmg}` });
+      effects.push({ label: 'Reach', value: `${nxtRad}m` });
+      break;
+    }
+    case 'brawler_ground_slam': {
+      const curDmg = curRank === 0 ? 0 : pb.brawlerSlam.baseDamage + (curRank - 1) * pb.brawlerSlam.damageStep;
+      const nxtDmg = pb.brawlerSlam.baseDamage + (nextRank - 1) * pb.brawlerSlam.damageStep;
+      effects.push({ label: 'Slam DMG', value: `${curDmg} -> ${nxtDmg}` });
+      effects.push({ label: 'Blast Size', value: `${(pb.brawlerSlam.baseRadius + (nextRank - 1) * pb.brawlerSlam.radiusStep).toFixed(1)}m` });
+      break;
+    }
+    case 'brawler_heavy_blades': {
+      const curSz = Math.round(curRank * pb.brawlerHeavyBlades.sizePerRank * 100);
+      const nxtSz = Math.round(nextRank * pb.brawlerHeavyBlades.sizePerRank * 100);
+      const curB = Math.round(curRank * pb.brawlerHeavyBlades.bossDmgPerRank * 100);
+      const nxtB = Math.round(nextRank * pb.brawlerHeavyBlades.bossDmgPerRank * 100);
+      effects.push({ label: 'Blade Size', value: `+${curSz}% -> +${nxtSz}%` });
+      effects.push({ label: 'Boss/Elite DMG', value: `+${curB}% -> +${nxtB}%` });
+      break;
+    }
+    case 'brawler_blazing_spin': {
+      const curDps = curRank * pb.brawlerBlazingSpin.burnDpsPerRank;
+      const nxtDps = nextRank * pb.brawlerBlazingSpin.burnDpsPerRank;
+      effects.push({ label: 'Burn DPS', value: `${curDps} -> ${nxtDps}` });
+      effects.push({ label: 'Duration', value: `${pb.brawlerBlazingSpin.durationSec}s` });
+      break;
+    }
+    case 'shooter_split_shots': {
+      const curPct = curRank === 0 ? 0 : Math.round((pb.shooterSplit.dmgRatioBase + (curRank - 1) * pb.shooterSplit.dmgRatioStep) * 100);
+      const nxtPct = Math.round((pb.shooterSplit.dmgRatioBase + (nextRank - 1) * pb.shooterSplit.dmgRatioStep) * 100);
+      effects.push({ label: 'Split DMG', value: `${curPct}% -> ${nxtPct}%` });
+      effects.push({ label: 'Mini Shots', value: `${pb.shooterSplit.boltsPerHit}` });
+      break;
+    }
+    case 'shooter_piercing_bolts': {
+      effects.push({ label: 'Extra Pierce', value: `+${curRank} -> +${nextRank}` });
+      effects.push({ label: 'Applies To', value: 'Homing Shots' });
+      break;
+    }
+    case 'shooter_rapid_burst': {
+      const curN = curRank === 0 ? 0 : 2 + curRank;
+      const nxtN = 2 + nextRank;
+      effects.push({ label: 'Dash Shots', value: `${curN} -> ${nxtN}` });
+      effects.push({ label: 'Trigger', value: 'On Dash' });
+      break;
+    }
+    case 'shooter_chain_spark': {
+      const curDmg = curRank === 0 ? 0 : pb.shooterChainSpark.baseDamage + (curRank - 1) * pb.shooterChainSpark.damageStep;
+      const nxtDmg = pb.shooterChainSpark.baseDamage + (nextRank - 1) * pb.shooterChainSpark.damageStep;
+      effects.push({ label: 'Zap DMG', value: `${curDmg} -> ${nxtDmg}` });
+      effects.push({ label: 'Jumps', value: nextRank >= 3 ? '2' : '1' });
+      break;
+    }
+    case 'spiker_spike_nova': {
+      const curN = curRank === 0 ? 0 : pb.spikerNova.baseSpikes + (curRank - 1) * pb.spikerNova.spikesStep;
+      const nxtN = pb.spikerNova.baseSpikes + (nextRank - 1) * pb.spikerNova.spikesStep;
+      effects.push({ label: 'Ring Spikes', value: `${curN} -> ${nxtN}` });
+      effects.push({ label: 'Trigger', value: 'On Dash' });
+      break;
+    }
+    case 'spiker_toxic_pop': {
+      const curDps = curRank * pb.spikerToxicPop.dpsPerRank;
+      const nxtDps = nextRank * pb.spikerToxicPop.dpsPerRank;
+      effects.push({ label: 'Cloud DPS', value: `${curDps} -> ${nxtDps}` });
+      effects.push({ label: 'Cloud Size', value: `${(pb.spikerToxicPop.radiusBase + (nextRank - 1) * pb.spikerToxicPop.radiusStep).toFixed(1)}m` });
+      break;
+    }
+    case 'spiker_ricochet': {
+      effects.push({ label: 'Bounces', value: `${curRank} -> ${nextRank}` });
+      effects.push({ label: 'Trigger', value: 'Crits & Pillars' });
+      break;
+    }
+    case 'spiker_double_volley': {
+      const curPct = curRank === 0 ? 0 : Math.round((pb.spikerDoubleVolley.dmgRatioBase + (curRank - 1) * pb.spikerDoubleVolley.dmgRatioStep) * 100);
+      const nxtPct = Math.round((pb.spikerDoubleVolley.dmgRatioBase + (nextRank - 1) * pb.spikerDoubleVolley.dmgRatioStep) * 100);
+      effects.push({ label: '2nd Fan DMG', value: `${curPct}% -> ${nxtPct}%` });
+      effects.push({ label: 'Delay', value: `${pb.spikerDoubleVolley.delaySec}s` });
+      break;
+    }
+    case 'pulser_double_pulse': {
+      const curPct = curRank === 0 ? 0 : Math.round((pb.pulserDoublePulse.dmgRatioBase + (curRank - 1) * pb.pulserDoublePulse.dmgRatioStep) * 100);
+      const nxtPct = Math.round((pb.pulserDoublePulse.dmgRatioBase + (nextRank - 1) * pb.pulserDoublePulse.dmgRatioStep) * 100);
+      effects.push({ label: 'Echo DMG', value: `${curPct}% -> ${nxtPct}%` });
+      effects.push({ label: 'Delay', value: `${pb.pulserDoublePulse.delaySec}s` });
+      break;
+    }
+    case 'pulser_frozen_zone': {
+      effects.push({ label: 'Zone DPS', value: `${curRank * pb.pulserFrozenZone.dpsPerRank} -> ${nextRank * pb.pulserFrozenZone.dpsPerRank}` });
+      effects.push({ label: 'Duration', value: `${pb.pulserFrozenZone.durationSec}s` });
+      break;
+    }
+    case 'pulser_shatter_blast': {
+      const curDmg = curRank === 0 ? 0 : pb.pulserShatterBlast.baseDamage + (curRank - 1) * pb.pulserShatterBlast.damageStep;
+      const nxtDmg = pb.pulserShatterBlast.baseDamage + (nextRank - 1) * pb.pulserShatterBlast.damageStep;
+      effects.push({ label: 'Blast DMG', value: `${curDmg} -> ${nxtDmg}` });
+      effects.push({ label: 'Blast Size', value: `${pb.pulserShatterBlast.radius}m` });
+      break;
+    }
+    case 'pulser_pulse_rush': {
+      const curCd = curRank === 0 ? 0 : Math.round((pb.pulserPulseRush.cdResetBase + (curRank - 1) * pb.pulserPulseRush.cdResetStep) * 100);
+      const nxtCd = Math.round((pb.pulserPulseRush.cdResetBase + (nextRank - 1) * pb.pulserPulseRush.cdResetStep) * 100);
+      effects.push({ label: 'Cooldown Cut', value: `${curCd}% -> ${nxtCd}%` });
+      effects.push({ label: 'Dash Ring', value: `${(pb.pulserPulseRush.miniRadiusBase + (nextRank - 1) * pb.pulserPulseRush.miniRadiusStep).toFixed(1)}m` });
       break;
     }
   }
@@ -511,13 +663,13 @@ function buildPerkChoice(perk: PerkDef, curRank: number, minRarity: Rarity = 'Ra
   return {
     uid: nextUid(`perk_${perk.id}`),
     kind: 'perk',
-    category: 'Perk',
+    category: perk.category === 'Class' ? 'Class' : 'Perk',
     rarity,
     title: perk.name,
-    subtitle: `${perk.category} Perk · Rank ${curRank} -> ${nextRank}`,
+    subtitle: `${perk.category === 'Class' ? 'Class Upgrade' : `${perk.category} Bonus`} · Rank ${curRank} -> ${nextRank}`,
     summary: perk.description,
     effects,
-    synergyHint: `${perk.category} Augment`,
+    synergyHint: perk.category === 'Class' ? 'Class Mutation' : `${perk.category} Bonus`,
     banishKey: `perk:${perk.id}`,
     currentLevel: curRank,
     nextLevel: nextRank,
@@ -528,9 +680,26 @@ function buildPerkChoice(perk: PerkDef, curRank: number, minRarity: Rarity = 'Ra
   };
 }
 
-function buildTimedChoice(excludeBanished?: ReadonlySet<string>, previousKeys?: ReadonlySet<string>): UpgradeChoice {
-  let candidates = TIMED_BUFF_POOL.filter((b) => !excludeBanished?.has(`timed:${b.id}`));
-  if (candidates.length === 0) candidates = TIMED_BUFF_POOL;
+function isTimeBasedPerkCandidate(candidate: PoolCandidate): boolean {
+  if (candidate.categoryGroup !== 'class' && candidate.categoryGroup !== 'perk') return false;
+  const perkId = candidate.banishKey.replace(/^perk:/, '');
+  const perk = PERK_LIST.find((p) => p.id === perkId);
+  if (!perk) return false;
+  return (
+    perk.baseCooldownSec > 0 ||
+    perk.id === 'momentum_surge' ||
+    perk.id === 'brawler_blazing_spin' ||
+    perk.id === 'pulser_frozen_zone'
+  );
+}
+
+function getEligibleTimedTemplates(excludeBanished?: ReadonlySet<string>): TimedTemplate[] {
+  return TIMED_BUFF_POOL.filter((b) => !excludeBanished?.has(`timed:${b.id}`));
+}
+
+function buildTimedChoice(excludeBanished?: ReadonlySet<string>, previousKeys?: ReadonlySet<string>): UpgradeChoice | null {
+  let candidates = getEligibleTimedTemplates(excludeBanished);
+  if (candidates.length === 0) return null;
   if (previousKeys && candidates.length > 1) {
     const fresh = candidates.filter((b) => !previousKeys.has(`timed:${b.id}`));
     if (fresh.length > 0) candidates = fresh;
@@ -542,13 +711,13 @@ function buildTimedChoice(excludeBanished?: ReadonlySet<string>, previousKeys?: 
     category: 'Timed',
     rarity: 'Timed',
     title: tpl.title,
-    subtitle: `${tpl.duration}s Timed Surge`,
+    subtitle: `${tpl.duration}s Timed Boost`,
     summary: tpl.summary,
     effects: [
       { label: tpl.effectLabel, value: tpl.effectValue },
       { label: tpl.permLabel, value: tpl.permValue },
     ],
-    synergyHint: 'Instant Surge + Minor Bonus',
+    synergyHint: 'Timed Boost + Small Keeper',
     banishKey: `timed:${tpl.id}`,
     color: RARITY_COLORS.Timed,
     timedBuffId: tpl.id,
@@ -565,14 +734,14 @@ function buildFallbackBlessings(rarity: Rarity): UpgradeChoice[] {
       kind: 'stat_surge',
       category: 'Blessing',
       rarity,
-      title: 'Overcharged Runes',
-      subtitle: 'Endgame Blessing (Might)',
-      summary: 'Permanent spell power & knockback amplification.',
+      title: 'Power Up',
+      subtitle: 'Bonus Upgrade (Damage)',
+      summary: 'Increases all weapon damage and pushback.',
       effects: [
         { label: 'All Damage', value: `+${Math.round(12 * mult)}%` },
-        { label: 'Knockback', value: `+${Math.round(10 * mult)}%` },
+        { label: 'Pushback', value: `+${Math.round(10 * mult)}%` },
       ],
-      synergyHint: 'Repeatable Endgame Boon',
+      synergyHint: 'Repeatable Bonus',
       banishKey: 'fallback:might',
       color: '#f97316',
       statKey: 'might',
@@ -583,14 +752,14 @@ function buildFallbackBlessings(rarity: Rarity): UpgradeChoice[] {
       kind: 'stat_surge',
       category: 'Blessing',
       rarity,
-      title: 'Chrono Overclock',
-      subtitle: 'Endgame Blessing (Haste)',
-      summary: 'Permanently tightens cooldowns and boosts swiftness.',
+      title: 'Speed Up',
+      subtitle: 'Bonus Upgrade (Speed)',
+      summary: 'Faster weapon fire rate and movement.',
       effects: [
         { label: 'Cooldowns', value: `-${Math.round(7.5 * mult)}%` },
         { label: 'Move Speed', value: `+${Math.round(5.5 * mult)}%` },
       ],
-      synergyHint: 'Repeatable Endgame Boon',
+      synergyHint: 'Repeatable Bonus',
       banishKey: 'fallback:haste',
       color: '#38bdf8',
       statKey: 'haste',
@@ -601,14 +770,14 @@ function buildFallbackBlessings(rarity: Rarity): UpgradeChoice[] {
       kind: 'stat_surge',
       category: 'Blessing',
       rarity,
-      title: 'Sanctuary Draught',
-      subtitle: 'Endgame Blessing (Vitality)',
-      summary: 'Restores 45% HP and fortifies maximum vitality.',
+      title: 'Health Pack',
+      subtitle: 'Bonus Upgrade (HP)',
+      summary: 'Restores 45% HP and adds max HP.',
       effects: [
         { label: 'Heal', value: '+45% HP' },
         { label: 'Max HP', value: `+${Math.round(12 * mult)}` },
       ],
-      synergyHint: 'Repeatable Endgame Boon',
+      synergyHint: 'Repeatable Bonus',
       banishKey: 'fallback:heal',
       color: '#22c55e',
       statKey: 'heal',
@@ -619,14 +788,14 @@ function buildFallbackBlessings(rarity: Rarity): UpgradeChoice[] {
       kind: 'stat_surge',
       category: 'Blessing',
       rarity,
-      title: 'Astral Reservoir',
-      subtitle: 'Endgame Blessing (Rewards)',
-      summary: 'Grants Soul Shards and boosts Critical Power.',
+      title: 'Gem Pack',
+      subtitle: 'Bonus Upgrade (Gems)',
+      summary: 'Gives bonus Gems and extra crit chance.',
       effects: [
-        { label: 'Soul Shards', value: `+${Math.round(12 * mult)}` },
+        { label: 'Gems', value: `+${Math.round(12 * mult)}` },
         { label: 'Crit Rate', value: `+${Math.round(4 * mult)}%` },
       ],
-      synergyHint: 'Repeatable Endgame Boon',
+      synergyHint: 'Repeatable Bonus',
       banishKey: 'fallback:shards',
       color: '#fbbf24',
       statKey: 'shards',
@@ -637,27 +806,33 @@ function buildFallbackBlessings(rarity: Rarity): UpgradeChoice[] {
 
 function buildCandidatePool(ctx: DraftContext): PoolCandidate[] {
   const { weapons, passives, perks, playerLevel, luck, banishedKeys, isChest } = ctx;
+  const activeHero = resolveActiveHero(ctx.heroId, weapons);
+  const heroWeaponId = HEROES[activeHero].startingWeapon;
   const minRarity: Rarity = isChest ? 'Rare' : 'Common';
   const cw = UPGRADE_DRAFT_CONFIG.categoryWeights;
   const candidates: PoolCandidate[] = [];
+  const allowAdvanced = playerLevel >= UPGRADE_DRAFT_CONFIG.advancedUpgradesMinLevel;
 
-  // 1. Ready Synergy Evolutions (Weapon Lv 3+ + matching Passive)
-  for (const w of weapons) {
-    if (w.evolved || w.level < 3) continue;
-    const def = WEAPONS[w.id];
-    const hasSynPassive = passives.some((p) => p.id === def.synergyPassive);
-    if (hasSynPassive && !banishedKeys?.has(`synergy:${w.id}`)) {
-      candidates.push({
-        banishKey: `synergy:${w.id}`,
-        weight: cw.synergyEvolution,
-        categoryGroup: 'synergy',
-        build: () => buildSynergyChoice(w),
-      });
+  // 1. Ready Core Weapon Evolution (Lv 4+ when Core Weapon Lv 3+ & matching Passive owned)
+  if (allowAdvanced) {
+    for (const w of weapons) {
+      if (w.evolved || w.level < 3) continue;
+      const def = WEAPONS[w.id];
+      const hasSynPassive = passives.some((p) => p.id === def.synergyPassive);
+      if (hasSynPassive && !banishedKeys?.has(`synergy:${w.id}`)) {
+        candidates.push({
+          banishKey: `synergy:${w.id}`,
+          weight: cw.synergyEvolution,
+          categoryGroup: 'synergy',
+          build: () => buildSynergyChoice(w),
+        });
+      }
     }
   }
 
-  // 2. Existing Weapon Upgrades (< Lv 5)
+  // 2. Character's Core Weapon Upgrades (< Lv 5; NEVER offer cross-class weapons)
   for (const w of weapons) {
+    if (w.id !== heroWeaponId && w.level >= 5) continue;
     if (w.level >= 5) continue;
     if (banishedKeys?.has(`weapon:${w.id}`)) continue;
     candidates.push({
@@ -668,21 +843,18 @@ function buildCandidatePool(ctx: DraftContext): PoolCandidate[] {
     });
   }
 
-  // 3. New Weapon Unlocks (respecting 5-weapon cap)
-  if (weapons.length < UPGRADE_DRAFT_CONFIG.maxWeaponSlots) {
-    for (const wDef of WEAPON_LIST) {
-      if (weapons.some((w) => w.id === wDef.id)) continue;
-      if (banishedKeys?.has(`weapon:${wDef.id}`)) continue;
-      candidates.push({
-        banishKey: `weapon:${wDef.id}`,
-        weight: cw.weaponUnlock,
-        categoryGroup: 'weapon_unlock',
-        build: () => buildWeaponUnlockChoice(wDef, rollRarity(playerLevel, luck, minRarity, isChest), passives),
-      });
-    }
+  // Safety fallback only if character somehow owns 0 weapons (never cross-class)
+  if (weapons.length === 0 && !banishedKeys?.has(`weapon:${heroWeaponId}`)) {
+    const heroWeaponDef = WEAPONS[heroWeaponId];
+    candidates.push({
+      banishKey: `weapon:${heroWeaponId}`,
+      weight: cw.weaponUpgrade,
+      categoryGroup: 'weapon_unlock',
+      build: () => buildWeaponUnlockChoice(heroWeaponDef, rollRarity(playerLevel, luck, minRarity, isChest), passives),
+    });
   }
 
-  // 4. Passives (upgrade existing or unlock new respecting 5-passive cap)
+  // 3. Universal Basic Passives (upgrade existing or unlock new respecting 5-passive cap)
   const passiveSlotsFull = passives.length >= UPGRADE_DRAFT_CONFIG.maxPassiveSlots;
   for (const pDef of PASSIVE_LIST) {
     const owned = passives.find((p) => p.id === pDef.id);
@@ -694,22 +866,25 @@ function buildCandidatePool(ctx: DraftContext): PoolCandidate[] {
       banishKey: `passive:${pDef.id}`,
       weight: owned ? cw.passive + 5 : cw.passive,
       categoryGroup: 'passive',
-      build: () => buildPassiveChoice(pDef, curLvl, rollRarity(playerLevel, luck, minRarity, isChest), weapons),
+      build: () => buildPassiveChoice(pDef, curLvl, rollRarity(playerLevel, luck, minRarity, isChest), weapons, activeHero),
     });
   }
 
-  // 5. Conditional & Build-Defining Perks
-  for (const perk of PERK_LIST) {
-    if (banishedKeys?.has(`perk:${perk.id}`)) continue;
-    if (!isPerkEligible(perk, weapons, perks)) continue;
-    const owned = perks.find((p) => p.id === perk.id);
-    const curRank = owned ? owned.rank : 0;
-    candidates.push({
-      banishKey: `perk:${perk.id}`,
-      weight: cw.perk + (owned ? 4 : 0),
-      categoryGroup: 'perk',
-      build: () => buildPerkChoice(perk, curRank, isChest ? 'Epic' : 'Rare'),
-    });
+  // 4. Character-Locked Dynamic Class Upgrades & Conditional Perks (Lv 4+ only)
+  if (allowAdvanced) {
+    for (const perk of PERK_LIST) {
+      if (banishedKeys?.has(`perk:${perk.id}`)) continue;
+      if (!isPerkEligible(perk, weapons, perks, playerLevel, activeHero)) continue;
+      const owned = perks.find((p) => p.id === perk.id);
+      const curRank = owned ? owned.rank : 0;
+      const isClass = perk.category === 'Class';
+      candidates.push({
+        banishKey: `perk:${perk.id}`,
+        weight: (isClass ? cw.classMutation : cw.perk) + (owned ? 6 : 0),
+        categoryGroup: isClass ? 'class' : 'perk',
+        build: () => buildPerkChoice(perk, curRank, isChest ? 'Epic' : 'Rare'),
+      });
+    }
   }
 
   return candidates;
@@ -740,13 +915,22 @@ function pickWeightedCandidate(pool: PoolCandidate[], preferredNonDuplicateKeys?
 
 /**
  * Rolls smart, diverse upgrade cards:
- * - Standard level-up: `normalSlots` (default 2) core/synergy/perk picks + 1 Timed Surge = 3 cards.
+ * - Standard level-up: guarantees 1 eligible time-based power-up + 2 core/synergy/perk picks = 3 cards.
  * - Chest / Pure draft (`includeTimed: false`): `normalSlots` high-tier core/evolution/perk picks.
  */
 export function rollUpgradeChoices(ctx: DraftContext): UpgradeChoice[] {
-  const normalSlots = ctx.normalSlots ?? 2;
-  const includeTimed = ctx.includeTimed ?? !ctx.isChest;
+  const hasEligibleTimedBuff = getEligibleTimedTemplates(ctx.banishedKeys).length > 0;
   const pool = buildCandidatePool(ctx);
+  const hasEligibleTimePerk = pool.some(isTimeBasedPerkCandidate);
+
+  const wantsTimed =
+    ctx.includeTimed !== undefined
+      ? ctx.includeTimed
+      : !ctx.isChest && Math.random() < UPGRADE_DRAFT_CONFIG.timedBuffLevelUpChance;
+
+  const includeTimedBuffSlot = wantsTimed && hasEligibleTimedBuff;
+  const needTimePerkGuarantee = wantsTimed && !includeTimedBuffSlot && hasEligibleTimePerk;
+  const normalSlots = ctx.normalSlots ?? (includeTimedBuffSlot ? 2 : 3);
 
   const selected: UpgradeChoice[] = [];
   const usedKeys = new Set<string>();
@@ -761,6 +945,18 @@ export function rollUpgradeChoices(ctx: DraftContext): UpgradeChoice[] {
     selected.push(syn.build());
     usedKeys.add(syn.banishKey);
     usedGroups.add('synergy');
+  }
+
+  // If all timed buffs were removed but a time-based perk exists, reserve 1 normal slot for it
+  if (needTimePerkGuarantee && selected.length < normalSlots) {
+    const timePerks = remaining.filter(isTimeBasedPerkCandidate);
+    if (timePerks.length > 0) {
+      const chosenTimePerk = pickWeightedCandidate(timePerks, ctx.previousBanishKeys);
+      selected.push(chosenTimePerk.build());
+      usedKeys.add(chosenTimePerk.banishKey);
+      usedGroups.add(chosenTimePerk.categoryGroup);
+      remaining = remaining.filter((c) => c.banishKey !== chosenTimePerk.banishKey);
+    }
   }
 
   // Pick remaining normal slots with diversity & reroll no-repeat awareness
@@ -788,8 +984,9 @@ export function rollUpgradeChoices(ctx: DraftContext): UpgradeChoice[] {
     }
   }
 
-  if (includeTimed) {
-    selected.push(buildTimedChoice(ctx.banishedKeys, ctx.previousBanishKeys));
+  if (includeTimedBuffSlot) {
+    const timedChoice = buildTimedChoice(ctx.banishedKeys, ctx.previousBanishKeys);
+    if (timedChoice) selected.push(timedChoice);
   }
 
   return selected;

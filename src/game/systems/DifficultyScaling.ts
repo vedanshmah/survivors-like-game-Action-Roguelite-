@@ -1,4 +1,4 @@
-import { BOSS_SCHEDULE_CONFIG } from '../data/bosses';
+import { BOSS_ORDER, BOSS_ROSTER, BOSS_SCHEDULE_CONFIG } from '../data/bosses';
 import { ENEMY_ARCHETYPES } from '../data/enemies';
 import { EnemyArchetypeId } from '../types';
 
@@ -84,7 +84,7 @@ export const DIFFICULTY_SCALING_CONFIG: DifficultyScalingConfig = {
       damageMult: 1.0,
       speedAdd: 0.0,
       xpMult: 1.0,
-      scale: 1.0,
+      scale: 1.55,
       perEncounterHpAdd: 0.18,  // +18% additive HP per subsequent boss
       perEncounterDmgAdd: 0.08, // +8% additive damage per subsequent boss
     },
@@ -198,5 +198,137 @@ export function resolveEnemyStats(
     damage: Math.round(def.contactDamage * mults.dmgMult),
     speed: Number((def.baseSpeed * mults.speedMult).toFixed(2)),
     ...mults,
+  };
+}
+
+/**
+ * Centralized Mini-Boss bracket scaling configuration.
+ * Evaluates Main Boss milestones (Lv 10, Lv 20, Lv 30, ...) using `computeBossScaling`
+ * and interpolates Mini-Boss HP and Damage strictly inside the player's current 10-level bracket.
+ */
+export const MINI_BOSS_SCALING_CONFIG = {
+  benchmarkMinutesPerBracket: 3.5,
+  preBossBracket: {
+    hpRatioStart: 0.55,
+    hpRatioEnd: 0.65,
+    dmgRatioStart: 0.75,
+    dmgRatioEnd: 0.80,
+  },
+  betweenBossBracket: {
+    tStart: 0.35,
+    tEnd: 0.70,
+  },
+  scale: 1.18,
+  baseRadius: 0.94,
+  baseSpeed: 3.35,
+};
+
+export interface MilestoneBossStats {
+  milestoneLevel: number;
+  hp: number;
+  damage: number;
+}
+
+export interface ComputedMiniBossStats {
+  hp: number;
+  damage: number;
+  speed: number;
+  radius: number;
+  scale: number;
+  bracket: number;
+  lowerMilestone: MilestoneBossStats;
+  upperMilestone: MilestoneBossStats | null;
+}
+
+/**
+ * Evaluates concrete Main Boss HP and Damage at 10-level milestones (10, 20, 30, ...),
+ * using the centralized `computeBossScaling` formula and monotonic upper-loop clamping.
+ */
+export function computeMainBossMilestoneStats(
+  milestoneLevel: number,
+  playerDpsFactor = 1.25
+): MilestoneBossStats {
+  const mCount = Math.max(1, Math.round(milestoneLevel / 10));
+  let prevHp = 0;
+  let prevDmg = 0;
+  let hp = 0;
+  let damage = 0;
+
+  for (let m = 1; m <= mCount; m++) {
+    const encIdx = m - 1;
+    const bossId = BOSS_ORDER[encIdx % BOSS_ORDER.length];
+    const def = BOSS_ROSTER[bossId];
+    const secs = m * MINI_BOSS_SCALING_CONFIG.benchmarkMinutesPerBracket * 60;
+    const scale = computeBossScaling(secs, playerDpsFactor, encIdx);
+    hp = Math.max(prevHp > 0 ? Math.round(prevHp * 1.35) : 0, Math.round(def.baseHp * scale.hpMult));
+    damage = Math.max(prevDmg > 0 ? prevDmg + 2 : 0, Math.round(def.baseDamage * scale.dmgMult));
+    prevHp = hp;
+    prevDmg = damage;
+  }
+
+  return {
+    milestoneLevel: mCount * 10,
+    hp,
+    damage,
+  };
+}
+
+/**
+ * Computes Mini-Boss HP, Damage, and Speed strictly within the player's 10-level bracket:
+ * - Lv 1–9: scales smoothly 55%–65% of Lv 10 Boss HP and 75%–80% of Lv 10 Boss Damage.
+ * - Lv 10k..10k+9 (k >= 1): interpolates strictly between bossStat(10k) and bossStat(10(k+1))
+ *   with t = 0.35 -> 0.70.
+ */
+export function computeMiniBossStats(
+  playerLevel: number,
+  playerDpsFactor = 1.25,
+  elapsedSeconds = 0
+): ComputedMiniBossStats {
+  const mb = MINI_BOSS_SCALING_CONFIG;
+  const lv = Math.max(1, Math.floor(playerLevel));
+  const k = Math.floor(lv / 10);
+
+  if (k === 0) {
+    const lv10Boss = computeMainBossMilestoneStats(10, playerDpsFactor);
+    const u = Math.max(0, Math.min(1, (lv - 1) / 8));
+    const hpRatio = mb.preBossBracket.hpRatioStart + (mb.preBossBracket.hpRatioEnd - mb.preBossBracket.hpRatioStart) * u;
+    const dmgRatio = mb.preBossBracket.dmgRatioStart + (mb.preBossBracket.dmgRatioEnd - mb.preBossBracket.dmgRatioStart) * u;
+
+    const hp = Math.round(lv10Boss.hp * hpRatio);
+    const damage = Math.round(lv10Boss.damage * dmgRatio);
+    const speedMult = Math.min(1.25, 1 + elapsedSeconds / 60 * 0.015);
+    return {
+      hp,
+      damage,
+      speed: Number((mb.baseSpeed * speedMult).toFixed(2)),
+      radius: Number((mb.baseRadius * mb.scale).toFixed(2)),
+      scale: mb.scale,
+      bracket: 0,
+      lowerMilestone: lv10Boss,
+      upperMilestone: null,
+    };
+  }
+
+  const lowerLevel = 10 * k;
+  const upperLevel = 10 * (k + 1);
+  const lowerBoss = computeMainBossMilestoneStats(lowerLevel, playerDpsFactor);
+  const upperBoss = computeMainBossMilestoneStats(upperLevel, playerDpsFactor);
+
+  const bracketProgress = Math.max(0, Math.min(1, (lv - lowerLevel) / 9));
+  const t = mb.betweenBossBracket.tStart + (mb.betweenBossBracket.tEnd - mb.betweenBossBracket.tStart) * bracketProgress;
+
+  const hp = Math.round(lowerBoss.hp + (upperBoss.hp - lowerBoss.hp) * t);
+  const damage = Math.round(lowerBoss.damage + (upperBoss.damage - lowerBoss.damage) * t);
+  const speedMult = Math.min(1.28, 1 + Math.min(k, 4) * 0.04);
+
+  return {
+    hp,
+    damage,
+    speed: Number((mb.baseSpeed * speedMult).toFixed(2)),
+    radius: Number((mb.baseRadius * mb.scale).toFixed(2)),
+    scale: mb.scale,
+    bracket: k,
+    lowerMilestone: lowerBoss,
+    upperMilestone: upperBoss,
   };
 }

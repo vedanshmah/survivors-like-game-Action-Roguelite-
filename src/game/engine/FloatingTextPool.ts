@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 
-export type FloatingTextStyle = 'normal' | 'crit' | 'burn' | 'poison' | 'shock' | 'heal' | 'xp';
+export type FloatingTextStyle =
+  | 'normal'
+  | 'crit'
+  | 'burn'
+  | 'poison'
+  | 'shock'
+  | 'heal'
+  | 'xp'
+  | 'pierce';
 
 interface FloatingEntry {
   active: boolean;
@@ -23,6 +31,7 @@ const STYLE_COLORS: Record<FloatingTextStyle, string> = {
   shock: '#60a5fa',
   heal: '#34d399',
   xp: '#38bdf8',
+  pierce: '#ff2a3c',
 };
 
 /**
